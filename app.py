@@ -10,6 +10,13 @@ import traceback
 from urllib.parse import urlparse
 import json
 
+# gTTS is only needed for the /tts route. If it is not installed,
+# the video server still starts and /render keeps working.
+try:
+    from gtts import gTTS
+except ImportError:
+    gTTS = None
+
 app = Flask(__name__)
 
 # ==========================================
@@ -28,7 +35,7 @@ PUBLIC_BASE_URL = os.environ.get(
 # Google Drive links often fail because they return an HTML page instead of a video file.
 BACKGROUND_URL = os.environ.get(
     "BACKGROUND_VIDEO_URL",
-    "https://cdn.pixabay.com/video/2022/12/11/143013-780696409_large.mp4"
+    "https://github.com/mediaelement/mediaelement-files/raw/master/big_buck_bunny.mp4"
 ).strip()
 
 # Ensure the Dockerfile installs fonts-dejavu-core for this to work
@@ -310,16 +317,6 @@ def serve_video(filename):
     )
 
 # ==========================================
-# LOCAL STARTUP
-# ==========================================
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
-from gtts import gTTS
-
-# ... (your existing code above) ...
-
-# ==========================================
 # TTS GENERATION ENGINE
 # ==========================================
 @app.route("/tts", methods=["POST"])
@@ -329,6 +326,9 @@ def generate_tts():
 
     if not text:
         return jsonify({"status": "error", "message": "Text is required."}), 400
+
+    if gTTS is None:
+        return jsonify({"status": "error", "message": "gTTS is not installed on this server."}), 500
 
     tts_id = str(uuid.uuid4())
     audio_file = tts_id + ".mp3"
@@ -365,3 +365,10 @@ def serve_audio(filename):
         return jsonify({"status": "error", "message": "Audio not found."}), 404
 
     return send_from_directory(VIDEO_DIR, filename, mimetype="audio/mpeg", as_attachment=False)
+
+# ==========================================
+# LOCAL STARTUP
+# ==========================================
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
