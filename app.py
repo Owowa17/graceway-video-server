@@ -315,3 +315,53 @@ def serve_video(filename):
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
+from gtts import gTTS
+
+# ... (your existing code above) ...
+
+# ==========================================
+# TTS GENERATION ENGINE
+# ==========================================
+@app.route("/tts", methods=["POST"])
+def generate_tts():
+    data = request.get_json(silent=True) or {}
+    text = str(data.get("text") or "").strip()
+
+    if not text:
+        return jsonify({"status": "error", "message": "Text is required."}), 400
+
+    tts_id = str(uuid.uuid4())
+    audio_file = tts_id + ".mp3"
+    # Reusing your VIDEO_DIR to store the temporary audio
+    audio_path = os.path.join(VIDEO_DIR, audio_file) 
+
+    try:
+        # Note: gTTS does not support the 'Brian' voice, it uses standard Google voices.
+        # If you need 'Brian', you will need a premium API like ElevenLabs or Azure.
+        tts = gTTS(text=text, lang='en', slow=False)
+        tts.save(audio_path)
+
+        # Create the URL for the audio file
+        audio_url = PUBLIC_BASE_URL + "/audio/" + audio_file
+        
+        return jsonify({
+            "status": "success",
+            "audio_url": audio_url
+        }), 200
+
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+# ==========================================
+# SERVE GENERATED AUDIO
+# ==========================================
+@app.route("/audio/<filename>", methods=["GET"])
+def serve_audio(filename):
+    if os.path.basename(filename) != filename:
+        return jsonify({"status": "error", "message": "Invalid filename."}), 400
+    
+    file_path = os.path.join(VIDEO_DIR, filename)
+    if not os.path.isfile(file_path):
+        return jsonify({"status": "error", "message": "Audio not found."}), 404
+
+    return send_from_directory(VIDEO_DIR, filename, mimetype="audio/mpeg", as_attachment=False)
