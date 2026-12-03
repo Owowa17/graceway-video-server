@@ -11,7 +11,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py .
-COPY assets/ /app/assets/
+COPY background.mp4 /app/background.mp4
 
 RUN mkdir -p /tmp/graceway-videos
 
