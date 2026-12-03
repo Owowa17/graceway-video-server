@@ -590,78 +590,62 @@ def render():
             # 7. VIDEO FILTER
             # ----------------------------------
 
+            
+video_filter = (
+    "scale=720:1280:force_original_aspect_ratio=increase,"
+    "crop=720:1280,"
+    f"drawtext=fontfile={FONT}:"
+    f"textfile={title_file}:"
+    "expansion=none:"
+    "fontcolor=white:"
+    "fontsize=48:"
+    "x=(w-text_w)/2:"
+    "y=120:"
+    "box=1:"
+    "boxcolor=black@0.55:"
+    "boxborderw=18,"
+    f"drawtext=fontfile={FONT}:"
+    f"textfile={caption_file}:"
+    "expansion=none:"
+    "fontcolor=white:"
+    "fontsize=28:"
+    "x=(w-text_w)/2:"
+    "y=h-text_h-160:"
+    "box=1:"
+    "boxcolor=black@0.45:"
+    "boxborderw=14"
+)
+
+
+            # ----------------------------------
+            # 7. VIDEO FILTER
+            # ----------------------------------
+
             video_filter = (
-                "scale=1080:1920:force_original_aspect_ratio=increase,"
-                "crop=1080:1920,"
+                "scale=720:1280:force_original_aspect_ratio=increase,"
+                "crop=720:1280,"
                 f"drawtext=fontfile={FONT}:"
                 f"textfile={title_file}:"
                 "expansion=none:"
                 "fontcolor=white:"
-                "fontsize=72:"
+                "fontsize=48:"
                 "x=(w-text_w)/2:"
-                "y=180:"
+                "y=120:"
                 "box=1:"
                 "boxcolor=black@0.55:"
-                "boxborderw=25,"
+                "boxborderw=18,"
                 f"drawtext=fontfile={FONT}:"
                 f"textfile={caption_file}:"
                 "expansion=none:"
                 "fontcolor=white:"
-                "fontsize=38:"
+                "fontsize=28:"
                 "x=(w-text_w)/2:"
-                "y=h-text_h-250:"
+                "y=h-text_h-160:"
                 "box=1:"
                 "boxcolor=black@0.45:"
-                "boxborderw=20"
+                "boxborderw=14"
             )
 
-            # ----------------------------------
-            # 8. FFMPEG COMMAND
-            # ----------------------------------
-
-            command = [
-
-                "ffmpeg",
-
-                "-hide_banner",
-                "-loglevel", "error",
-                "-y",
-
-                # Loop background video
-                "-stream_loop", "-1",
-                "-i", background_file,
-
-                # Narration audio
-                "-i", audio_file,
-
-                # Text overlays
-                "-vf", video_filter,
-
-                # Map streams
-                "-map", "0:v:0",
-                "-map", "1:a:0",
-
-                # Video encoding
-                "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-crf", "23",
-                "-r", "30",
-
-                # Audio encoding
-                "-c:a", "aac",
-                "-b:a", "192k",
-
-                # Compatibility
-                "-pix_fmt", "yuv420p",
-
-                # Stop when narration ends
-                "-shortest",
-
-                # Streaming optimization
-                "-movflags", "+faststart",
-
-                output_path
-            ]
 
             # ----------------------------------
             # 9. RENDER VIDEO
@@ -727,79 +711,44 @@ def render():
             )
 
         # ----------------------------------
-        # 11. RETURN VIDEO URL
-        # ----------------------------------
 
-        video_url = (
-            PUBLIC_BASE_URL +
-            "/videos/" +
-            output_file
-        )
+            # ----------------------------------
+            # 8. FFMPEG COMMAND
+            # ----------------------------------
 
-        return jsonify({
+            command = [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel", "error",
+                "-y",
 
-            "status": "success",
+                "-filter_threads", "1",
 
-            "message": (
-                "Graceway video generated successfully."
-            ),
+                "-stream_loop", "-1",
+                "-i", background_file,
 
-            "video_url": video_url,
+                "-i", audio_file,
 
-            "video_id": video_id,
+                "-vf", video_filter,
 
-            "filename": output_file,
+                "-map", "0:v:0",
+                "-map", "1:a:0",
 
-            "size_bytes": video_size,
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-crf", "28",
+                "-threads", "1",
+                "-r", "25",
 
-            "background_type": "local_video"
+                "-c:a", "aac",
+                "-b:a", "128k",
 
-        }), 200
+                "-pix_fmt", "yuv420p",
+                "-shortest",
+                "-movflags", "+faststart",
 
-    except subprocess.TimeoutExpired:
-
-        if os.path.exists(output_path):
-            os.remove(output_path)
-
-        app.logger.exception(
-            "GRACEWAY VIDEO RENDER TIMED OUT"
-        )
-
-        return jsonify({
-
-            "status": "error",
-
-            "message": "Video rendering timed out."
-
-        }), 500
-
-    except Exception as error:
-
-        if os.path.exists(output_path):
-
-            try:
-
-                os.remove(output_path)
-
-            except OSError:
-
-                app.logger.exception(
-                    "Could not remove failed video."
-                )
-
-        app.logger.exception(
-            "GRACEWAY VIDEO RENDER FAILED"
-        )
-
-        return jsonify({
-
-            "status": "error",
-
-            "message": str(error),
-
-            "details": traceback.format_exc()[-5000:]
-
-        }), 500
+                output_path
+            ]
 
 
 # ==========================================
