@@ -33,10 +33,6 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 VIDEO_DIR = "/tmp/graceway-videos"
 os.makedirs(VIDEO_DIR, exist_ok=True)
 
-# IMPORTANT:
-# Background video is stored in the MAIN repository folder.
-# It is NOT inside the assets folder.
-
 BACKGROUND_FILE = os.path.join(
     APP_DIR,
     "background.mp4"
@@ -64,12 +60,10 @@ def check_programs():
     missing = []
 
     for program in ("ffmpeg", "ffprobe"):
-
         if not shutil.which(program):
             missing.append(program)
 
     if missing:
-
         raise RuntimeError(
             "Missing required programs: " +
             ", ".join(missing)
@@ -85,7 +79,6 @@ def check_programs():
 def check_background_file():
 
     if not os.path.isfile(BACKGROUND_FILE):
-
         raise RuntimeError(
             "Background video is missing. "
             "Upload background.mp4 to the main "
@@ -95,7 +88,6 @@ def check_background_file():
     size = os.path.getsize(BACKGROUND_FILE)
 
     if size < 100:
-
         raise RuntimeError(
             "Background video exists but is too small. "
             "Current size: " + str(size) + " bytes."
@@ -111,13 +103,11 @@ def check_background_file():
 def validate_media_file(path, label):
 
     if not os.path.isfile(path):
-
         raise RuntimeError(
             label + ": File does not exist."
         )
 
     if os.path.getsize(path) < 100:
-
         raise RuntimeError(
             label + ": File is too small."
         )
@@ -139,18 +129,14 @@ def validate_media_file(path, label):
     )
 
     if result.returncode != 0:
-
         raise RuntimeError(
             label + " is not valid media:\n" +
             result.stderr[-3000:]
         )
 
     try:
-
         media_info = json.loads(result.stdout)
-
     except Exception:
-
         raise RuntimeError(
             label + ": FFprobe returned invalid information."
         )
@@ -158,7 +144,6 @@ def validate_media_file(path, label):
     streams = media_info.get("streams", [])
 
     if not streams:
-
         raise RuntimeError(
             label + ": No media streams found."
         )
@@ -177,7 +162,6 @@ def validate_media_file(path, label):
         "BACKGROUND VIDEO",
         "GENERATED VIDEO"
     ) and not has_video:
-
         raise RuntimeError(
             label + ": No video stream was found."
         )
@@ -186,7 +170,6 @@ def validate_media_file(path, label):
         "NARRATION AUDIO",
         "GENERATED VIDEO"
     ) and not has_audio:
-
         raise RuntimeError(
             label + ": No audio stream was found."
         )
@@ -206,7 +189,6 @@ def validate_media_file(path, label):
 def download_file(url, destination, max_size, label):
 
     if not url:
-
         raise ValueError(
             label + ": Download URL is missing."
         )
@@ -214,7 +196,6 @@ def download_file(url, destination, max_size, label):
     parsed = urlparse(url)
 
     if parsed.scheme != "https" or not parsed.hostname:
-
         raise ValueError(
             label + ": A valid HTTPS URL is required."
         )
@@ -227,9 +208,9 @@ def download_file(url, destination, max_size, label):
     )
 
     total = 0
+    content_type = ""
 
     try:
-
         with urllib.request.urlopen(
             req,
             timeout=DOWNLOAD_TIMEOUT
@@ -244,22 +225,16 @@ def download_file(url, destination, max_size, label):
             )
 
             if content_length:
-
                 try:
-
                     if int(content_length) > max_size:
-
                         raise ValueError(
                             label + ": Download exceeds the size limit."
                         )
-
                 except ValueError as error:
-
                     if "exceeds the size limit" in str(error):
                         raise
 
             if "text/html" in content_type:
-
                 raise ValueError(
                     label +
                     ": The URL returned an HTML page instead of media."
@@ -268,7 +243,6 @@ def download_file(url, destination, max_size, label):
             with open(destination, "wb") as output:
 
                 while True:
-
                     chunk = response.read(1024 * 1024)
 
                     if not chunk:
@@ -277,7 +251,6 @@ def download_file(url, destination, max_size, label):
                     total += len(chunk)
 
                     if total > max_size:
-
                         raise ValueError(
                             label + ": Download exceeds the size limit."
                         )
@@ -285,7 +258,6 @@ def download_file(url, destination, max_size, label):
                     output.write(chunk)
 
         if total < 100:
-
             raise ValueError(
                 label + ": Downloaded file is empty or too small."
             )
@@ -303,14 +275,12 @@ def download_file(url, destination, max_size, label):
         }
 
     except urllib.error.HTTPError as error:
-
         raise RuntimeError(
             label + " download failed. HTTP " +
             str(error.code) + ": " + str(error.reason)
         )
 
     except urllib.error.URLError as error:
-
         raise RuntimeError(
             label + " connection failed: " + str(error.reason)
         )
@@ -326,13 +296,11 @@ def prepare_text(value, width, limit):
     value = value[:limit]
 
     paragraphs = value.splitlines()
-
     wrapped = []
 
     for paragraph in paragraphs:
 
         if not paragraph.strip():
-
             wrapped.append("")
             continue
 
@@ -377,18 +345,14 @@ def health():
     background_error = None
 
     if background_available and background_size >= 100:
-
         try:
-
             validate_media_file(
                 BACKGROUND_FILE,
                 "BACKGROUND VIDEO"
             )
-
             background_valid = True
 
         except Exception as error:
-
             background_error = str(error)
 
     healthy = (
@@ -398,7 +362,6 @@ def health():
     )
 
     response = {
-
         "status": "success" if healthy else "error",
 
         "message": (
@@ -420,7 +383,6 @@ def health():
         "background_path": BACKGROUND_FILE,
 
         "gtts_available": gTTS is not None
-
     }
 
     if background_error:
@@ -437,7 +399,6 @@ def health():
 def render():
 
     video_id = str(uuid.uuid4())
-
     output_file = video_id + ".mp4"
 
     output_path = os.path.join(
@@ -460,7 +421,6 @@ def render():
         )
 
         if not os.path.isfile(FONT):
-
             raise RuntimeError(
                 "Graceway font file not found: " + FONT
             )
@@ -484,14 +444,12 @@ def render():
         ).strip()
 
         if not caption:
-
             return jsonify({
                 "status": "error",
                 "message": "Video caption is missing."
             }), 400
 
         if not audio_url:
-
             return jsonify({
                 "status": "error",
                 "message": "Narration audio URL is missing."
@@ -503,7 +461,6 @@ def render():
             parsed_audio_url.scheme != "https"
             or not parsed_audio_url.hostname
         ):
-
             return jsonify({
                 "status": "error",
                 "message": "Audio URL must be a valid HTTPS URL."
@@ -531,7 +488,7 @@ def render():
             )
 
             # ----------------------------------
-            # 4. LOAD ROOT-LEVEL BACKGROUND
+            # 4. LOAD BACKGROUND VIDEO
             # ----------------------------------
 
             background_file = BACKGROUND_FILE
@@ -571,7 +528,6 @@ def render():
                 "w",
                 encoding="utf-8"
             ) as file:
-
                 file.write(
                     prepare_text(title, 20, 120)
                 )
@@ -581,41 +537,9 @@ def render():
                 "w",
                 encoding="utf-8"
             ) as file:
-
                 file.write(
                     prepare_text(caption, 30, 1200)
                 )
-
-            # ----------------------------------
-            # 7. VIDEO FILTER
-            # ----------------------------------
-
-            
-video_filter = (
-    "scale=720:1280:force_original_aspect_ratio=increase,"
-    "crop=720:1280,"
-    f"drawtext=fontfile={FONT}:"
-    f"textfile={title_file}:"
-    "expansion=none:"
-    "fontcolor=white:"
-    "fontsize=48:"
-    "x=(w-text_w)/2:"
-    "y=120:"
-    "box=1:"
-    "boxcolor=black@0.55:"
-    "boxborderw=18,"
-    f"drawtext=fontfile={FONT}:"
-    f"textfile={caption_file}:"
-    "expansion=none:"
-    "fontcolor=white:"
-    "fontsize=28:"
-    "x=(w-text_w)/2:"
-    "y=h-text_h-160:"
-    "box=1:"
-    "boxcolor=black@0.45:"
-    "boxborderw=14"
-)
-
 
             # ----------------------------------
             # 7. VIDEO FILTER
@@ -645,72 +569,6 @@ video_filter = (
                 "boxcolor=black@0.45:"
                 "boxborderw=14"
             )
-
-
-            # ----------------------------------
-            # 9. RENDER VIDEO
-            # ----------------------------------
-
-            app.logger.info(
-                "Starting Graceway video rendering..."
-            )
-
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                timeout=RENDER_TIMEOUT
-            )
-
-            if result.returncode != 0:
-
-                useful_error = (
-                    result.stderr.strip()
-                    or result.stdout.strip()
-                    or "Unknown FFmpeg error."
-                )
-
-                app.logger.error(
-                    "FFMPEG FAILURE:\n%s",
-                    useful_error[-5000:]
-                )
-
-                raise RuntimeError(
-                    "FFmpeg failed:\n" +
-                    useful_error[-5000:]
-                )
-
-            # ----------------------------------
-            # 10. VERIFY GENERATED VIDEO
-            # ----------------------------------
-
-            if not os.path.isfile(output_path):
-
-                raise RuntimeError(
-                    "FFmpeg did not create the output video."
-                )
-
-            video_size = os.path.getsize(
-                output_path
-            )
-
-            if video_size < 1000:
-
-                raise RuntimeError(
-                    "Generated video is empty or too small."
-                )
-
-            validate_media_file(
-                output_path,
-                "GENERATED VIDEO"
-            )
-
-            app.logger.info(
-                "VIDEO SUCCESS. Size: %s bytes",
-                video_size
-            )
-
-        # ----------------------------------
 
             # ----------------------------------
             # 8. FFMPEG COMMAND
@@ -750,6 +608,133 @@ video_filter = (
                 output_path
             ]
 
+            # ----------------------------------
+            # 9. RENDER VIDEO
+            # ----------------------------------
+
+            app.logger.info(
+                "Starting Graceway video rendering..."
+            )
+
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=RENDER_TIMEOUT
+            )
+
+            if result.returncode != 0:
+
+                useful_error = (
+                    result.stderr.strip()
+                    or result.stdout.strip()
+                    or "Unknown FFmpeg error."
+                )
+
+                app.logger.error(
+                    "FFMPEG FAILURE:\n%s",
+                    useful_error[-5000:]
+                )
+
+                raise RuntimeError(
+                    "FFmpeg failed:\n" +
+                    useful_error[-5000:]
+                )
+
+            # ----------------------------------
+            # 10. VERIFY GENERATED VIDEO
+            # ----------------------------------
+
+            if not os.path.isfile(output_path):
+                raise RuntimeError(
+                    "FFmpeg did not create the output video."
+                )
+
+            video_size = os.path.getsize(output_path)
+
+            if video_size < 1000:
+                raise RuntimeError(
+                    "Generated video is empty or too small."
+                )
+
+            validate_media_file(
+                output_path,
+                "GENERATED VIDEO"
+            )
+
+            app.logger.info(
+                "VIDEO SUCCESS. Size: %s bytes",
+                video_size
+            )
+
+        # ----------------------------------
+        # 11. RETURN VIDEO URL
+        # ----------------------------------
+
+        video_url = (
+            PUBLIC_BASE_URL +
+            "/videos/" +
+            output_file
+        )
+
+        return jsonify({
+
+            "status": "success",
+
+            "message": (
+                "Graceway video generated successfully."
+            ),
+
+            "video_url": video_url,
+
+            "video_id": video_id,
+
+            "filename": output_file,
+
+            "size_bytes": video_size,
+
+            "background_type": "local_video"
+
+        }), 200
+
+    except subprocess.TimeoutExpired:
+
+        if os.path.exists(output_path):
+            os.remove(output_path)
+
+        app.logger.exception(
+            "GRACEWAY VIDEO RENDER TIMED OUT"
+        )
+
+        return jsonify({
+            "status": "error",
+            "message": "Video rendering timed out."
+        }), 500
+
+    except Exception as error:
+
+        if os.path.exists(output_path):
+            try:
+                os.remove(output_path)
+            except OSError:
+                app.logger.exception(
+                    "Could not remove failed video."
+                )
+
+        app.logger.exception(
+            "GRACEWAY VIDEO RENDER FAILED"
+        )
+
+        return jsonify({
+
+            "status": "error",
+
+            "message": str(error),
+
+            "details": traceback.format_exc()[-5000:]
+
+        }), 500
+
 
 # ==========================================
 # SERVE GENERATED VIDEOS
@@ -759,14 +744,12 @@ video_filter = (
 def serve_video(filename):
 
     if os.path.basename(filename) != filename:
-
         return jsonify({
             "status": "error",
             "message": "Invalid filename."
         }), 400
 
     if not filename.lower().endswith(".mp4"):
-
         return jsonify({
             "status": "error",
             "message": "Invalid video format."
@@ -778,7 +761,6 @@ def serve_video(filename):
     )
 
     if not os.path.isfile(file_path):
-
         return jsonify({
             "status": "error",
             "message": "Video not found."
@@ -807,27 +789,18 @@ def generate_tts():
     ).strip()
 
     if not narration_text:
-
         return jsonify({
-
             "status": "error",
-
             "message": "Text is required."
-
         }), 400
 
     if gTTS is None:
-
         return jsonify({
-
             "status": "error",
-
             "message": "gTTS is not installed on this server."
-
         }), 500
 
     audio_id = str(uuid.uuid4())
-
     audio_filename = audio_id + ".mp3"
 
     audio_path = os.path.join(
@@ -846,7 +819,6 @@ def generate_tts():
         tts.save(audio_path)
 
         if not os.path.isfile(audio_path):
-
             raise RuntimeError(
                 "TTS audio file was not created."
             )
@@ -854,7 +826,6 @@ def generate_tts():
         audio_size = os.path.getsize(audio_path)
 
         if audio_size < 100:
-
             raise RuntimeError(
                 "Generated TTS audio is empty."
             )
@@ -886,7 +857,6 @@ def generate_tts():
     except Exception as error:
 
         if os.path.exists(audio_path):
-
             try:
                 os.remove(audio_path)
             except OSError:
@@ -915,23 +885,15 @@ def generate_tts():
 def serve_audio(filename):
 
     if os.path.basename(filename) != filename:
-
         return jsonify({
-
             "status": "error",
-
             "message": "Invalid filename."
-
         }), 400
 
     if not filename.lower().endswith(".mp3"):
-
         return jsonify({
-
             "status": "error",
-
             "message": "Invalid audio format."
-
         }), 400
 
     file_path = os.path.join(
@@ -940,13 +902,9 @@ def serve_audio(filename):
     )
 
     if not os.path.isfile(file_path):
-
         return jsonify({
-
             "status": "error",
-
             "message": "Audio not found."
-
         }), 404
 
     return send_from_directory(
