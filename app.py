@@ -12,7 +12,10 @@ import json
 import shutil
 from urllib.parse import urlparse
 
-# Optional Google TTS support
+# ==========================================
+# OPTIONAL GOOGLE TTS SUPPORT
+# ==========================================
+
 try:
     from gtts import gTTS
 except ImportError:
@@ -30,12 +33,12 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 VIDEO_DIR = "/tmp/graceway-videos"
 os.makedirs(VIDEO_DIR, exist_ok=True)
 
-ASSETS_DIR = os.path.join(APP_DIR, "assets")
+# IMPORTANT:
+# Background video is stored in the MAIN repository folder.
+# It is NOT inside the assets folder.
 
-# Background video is stored locally in GitHub
-# and copied into the Render Docker image.
 BACKGROUND_FILE = os.path.join(
-    ASSETS_DIR,
+    APP_DIR,
     "background.mp4"
 )
 
@@ -47,6 +50,7 @@ PUBLIC_BASE_URL = os.environ.get(
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 MAX_AUDIO_SIZE = 50 * 1024 * 1024
+
 DOWNLOAD_TIMEOUT = 90
 RENDER_TIMEOUT = 600
 
@@ -60,14 +64,18 @@ def check_programs():
     missing = []
 
     for program in ("ffmpeg", "ffprobe"):
+
         if not shutil.which(program):
             missing.append(program)
 
     if missing:
+
         raise RuntimeError(
             "Missing required programs: " +
             ", ".join(missing)
         )
+
+    return True
 
 
 # ==========================================
@@ -77,126 +85,23 @@ def check_programs():
 def check_background_file():
 
     if not os.path.isfile(BACKGROUND_FILE):
+
         raise RuntimeError(
             "Background video is missing. "
-            "Upload assets/background.mp4 to your GitHub repository "
-            "and redeploy Render."
+            "Upload background.mp4 to the main "
+            "GitHub repository folder and redeploy Render."
         )
 
-    if os.path.getsize(BACKGROUND_FILE) < 100:
+    size = os.path.getsize(BACKGROUND_FILE)
+
+    if size < 100:
+
         raise RuntimeError(
-            "Background video exists but is empty or too small."
+            "Background video exists but is too small. "
+            "Current size: " + str(size) + " bytes."
         )
 
     return True
-
-
-# ==========================================
-# DOWNLOAD NARRATION AUDIO
-# ==========================================
-
-def download_file(url, destination, max_size, label):
-
-    if not url:
-        raise ValueError(
-            label + ": Download URL is missing."
-        )
-
-    parsed = urlparse(url)
-
-    if parsed.scheme != "https" or not parsed.hostname:
-        raise ValueError(
-            label + ": A valid HTTPS URL is required."
-        )
-
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 GracewayVideoEngine/1.0"
-        }
-    )
-
-    total = 0
-
-    try:
-
-        with urllib.request.urlopen(
-            req,
-            timeout=DOWNLOAD_TIMEOUT
-        ) as response:
-
-            content_type = response.headers.get(
-                "Content-Type", ""
-            ).lower()
-
-            content_length = response.headers.get(
-                "Content-Length"
-            )
-
-            if content_length:
-                try:
-                    if int(content_length) > max_size:
-                        raise ValueError(
-                            label + ": Download exceeds the size limit."
-                        )
-                except ValueError as error:
-                    if "exceeds the size limit" in str(error):
-                        raise
-                    # Ignore an invalid Content-Length header.
-
-            if "text/html" in content_type:
-                raise ValueError(
-                    label +
-                    ": The URL returned an HTML page instead of media."
-                )
-
-            with open(destination, "wb") as output:
-
-                while True:
-
-                    chunk = response.read(1024 * 1024)
-
-                    if not chunk:
-                        break
-
-                    total += len(chunk)
-
-                    if total > max_size:
-                        raise ValueError(
-                            label + ": Download exceeds the size limit."
-                        )
-
-                    output.write(chunk)
-
-        if total < 100:
-            raise ValueError(
-                label + ": Downloaded file is empty or too small."
-            )
-
-        app.logger.info(
-            "%s downloaded: %s bytes; Content-Type: %s",
-            label,
-            total,
-            content_type
-        )
-
-        return {
-            "size": total,
-            "content_type": content_type
-        }
-
-    except urllib.error.HTTPError as error:
-
-        raise RuntimeError(
-            label + " download failed. HTTP " +
-            str(error.code) + ": " + str(error.reason)
-        )
-
-    except urllib.error.URLError as error:
-
-        raise RuntimeError(
-            label + " connection failed: " + str(error.reason)
-        )
 
 
 # ==========================================
@@ -206,11 +111,13 @@ def download_file(url, destination, max_size, label):
 def validate_media_file(path, label):
 
     if not os.path.isfile(path):
+
         raise RuntimeError(
             label + ": File does not exist."
         )
 
     if os.path.getsize(path) < 100:
+
         raise RuntimeError(
             label + ": File is too small."
         )
@@ -239,6 +146,7 @@ def validate_media_file(path, label):
         )
 
     try:
+
         media_info = json.loads(result.stdout)
 
     except Exception:
@@ -250,6 +158,7 @@ def validate_media_file(path, label):
     streams = media_info.get("streams", [])
 
     if not streams:
+
         raise RuntimeError(
             label + ": No media streams found."
         )
@@ -291,6 +200,123 @@ def validate_media_file(path, label):
 
 
 # ==========================================
+# DOWNLOAD NARRATION AUDIO
+# ==========================================
+
+def download_file(url, destination, max_size, label):
+
+    if not url:
+
+        raise ValueError(
+            label + ": Download URL is missing."
+        )
+
+    parsed = urlparse(url)
+
+    if parsed.scheme != "https" or not parsed.hostname:
+
+        raise ValueError(
+            label + ": A valid HTTPS URL is required."
+        )
+
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 GracewayVideoEngine/1.0"
+        }
+    )
+
+    total = 0
+
+    try:
+
+        with urllib.request.urlopen(
+            req,
+            timeout=DOWNLOAD_TIMEOUT
+        ) as response:
+
+            content_type = response.headers.get(
+                "Content-Type", ""
+            ).lower()
+
+            content_length = response.headers.get(
+                "Content-Length"
+            )
+
+            if content_length:
+
+                try:
+
+                    if int(content_length) > max_size:
+
+                        raise ValueError(
+                            label + ": Download exceeds the size limit."
+                        )
+
+                except ValueError as error:
+
+                    if "exceeds the size limit" in str(error):
+                        raise
+
+            if "text/html" in content_type:
+
+                raise ValueError(
+                    label +
+                    ": The URL returned an HTML page instead of media."
+                )
+
+            with open(destination, "wb") as output:
+
+                while True:
+
+                    chunk = response.read(1024 * 1024)
+
+                    if not chunk:
+                        break
+
+                    total += len(chunk)
+
+                    if total > max_size:
+
+                        raise ValueError(
+                            label + ": Download exceeds the size limit."
+                        )
+
+                    output.write(chunk)
+
+        if total < 100:
+
+            raise ValueError(
+                label + ": Downloaded file is empty or too small."
+            )
+
+        app.logger.info(
+            "%s downloaded: %s bytes; Content-Type: %s",
+            label,
+            total,
+            content_type
+        )
+
+        return {
+            "size": total,
+            "content_type": content_type
+        }
+
+    except urllib.error.HTTPError as error:
+
+        raise RuntimeError(
+            label + " download failed. HTTP " +
+            str(error.code) + ": " + str(error.reason)
+        )
+
+    except urllib.error.URLError as error:
+
+        raise RuntimeError(
+            label + " connection failed: " + str(error.reason)
+        )
+
+
+# ==========================================
 # TEXT PREPARATION
 # ==========================================
 
@@ -300,11 +326,13 @@ def prepare_text(value, width, limit):
     value = value[:limit]
 
     paragraphs = value.splitlines()
+
     wrapped = []
 
     for paragraph in paragraphs:
 
         if not paragraph.strip():
+
             wrapped.append("")
             continue
 
@@ -328,8 +356,13 @@ def prepare_text(value, width, limit):
 @app.route("/health", methods=["GET"])
 def health():
 
-    ffmpeg_available = shutil.which("ffmpeg") is not None
-    ffprobe_available = shutil.which("ffprobe") is not None
+    ffmpeg_available = (
+        shutil.which("ffmpeg") is not None
+    )
+
+    ffprobe_available = (
+        shutil.which("ffprobe") is not None
+    )
 
     background_available = os.path.isfile(
         BACKGROUND_FILE
@@ -340,21 +373,38 @@ def health():
         if background_available else 0
     )
 
+    background_valid = False
+    background_error = None
+
+    if background_available and background_size >= 100:
+
+        try:
+
+            validate_media_file(
+                BACKGROUND_FILE,
+                "BACKGROUND VIDEO"
+            )
+
+            background_valid = True
+
+        except Exception as error:
+
+            background_error = str(error)
+
     healthy = (
         ffmpeg_available
         and ffprobe_available
-        and background_available
-        and background_size >= 100
+        and background_valid
     )
 
-    return jsonify({
+    response = {
 
         "status": "success" if healthy else "error",
 
         "message": (
             "Graceway Video Server is ready."
             if healthy else
-            "Check FFmpeg, FFprobe, and assets/background.mp4."
+            "Check FFmpeg, FFprobe, and root-level background.mp4."
         ),
 
         "service": "Graceway FFmpeg Video Engine",
@@ -363,18 +413,24 @@ def health():
 
         "ffprobe": ffprobe_available,
 
-        "background_video": background_available,
+        "background_video": background_valid,
 
         "background_size_bytes": background_size,
 
+        "background_path": BACKGROUND_FILE,
+
         "gtts_available": gTTS is not None
 
-    }), 200 if healthy else 500
+    }
+
+    if background_error:
+        response["background_error"] = background_error
+
+    return jsonify(response), 200 if healthy else 500
 
 
 # ==========================================
 # VIDEO RENDER ENGINE
-# Uses LOCAL GitHub background video
 # ==========================================
 
 @app.route("/render", methods=["POST"])
@@ -398,7 +454,13 @@ def render():
         check_programs()
         check_background_file()
 
+        validate_media_file(
+            BACKGROUND_FILE,
+            "BACKGROUND VIDEO"
+        )
+
         if not os.path.isfile(FONT):
+
             raise RuntimeError(
                 "Graceway font file not found: " + FONT
             )
@@ -469,23 +531,15 @@ def render():
             )
 
             # ----------------------------------
-            # 4. LOAD LOCAL BACKGROUND
+            # 4. LOAD ROOT-LEVEL BACKGROUND
             # ----------------------------------
-
-            app.logger.info(
-                "Loading local background video..."
-            )
 
             background_file = BACKGROUND_FILE
 
-            background_info = validate_media_file(
-                background_file,
-                "BACKGROUND VIDEO"
-            )
-
             app.logger.info(
-                "Background loaded successfully: %s",
-                background_file
+                "Loading background: %s (%s bytes)",
+                background_file,
+                os.path.getsize(background_file)
             )
 
             # ----------------------------------
@@ -562,16 +616,18 @@ def render():
             )
 
             # ----------------------------------
-            # 8. PREPARE FFMPEG COMMAND
+            # 8. FFMPEG COMMAND
             # ----------------------------------
 
             command = [
+
                 "ffmpeg",
+
                 "-hide_banner",
                 "-loglevel", "error",
                 "-y",
 
-                # Repeat local background video
+                # Loop background video
                 "-stream_loop", "-1",
                 "-i", background_file,
 
@@ -581,7 +637,7 @@ def render():
                 # Text overlays
                 "-vf", video_filter,
 
-                # Input streams
+                # Map streams
                 "-map", "0:v:0",
                 "-map", "1:a:0",
 
@@ -700,7 +756,7 @@ def render():
 
         }), 200
 
-    except subprocess.TimeoutExpired as error:
+    except subprocess.TimeoutExpired:
 
         if os.path.exists(output_path):
             os.remove(output_path)
@@ -710,8 +766,11 @@ def render():
         )
 
         return jsonify({
+
             "status": "error",
+
             "message": "Video rendering timed out."
+
         }), 500
 
     except Exception as error:
@@ -719,9 +778,11 @@ def render():
         if os.path.exists(output_path):
 
             try:
+
                 os.remove(output_path)
 
             except OSError:
+
                 app.logger.exception(
                     "Could not remove failed video."
                 )
@@ -799,15 +860,21 @@ def generate_tts():
     if not narration_text:
 
         return jsonify({
+
             "status": "error",
+
             "message": "Text is required."
+
         }), 400
 
     if gTTS is None:
 
         return jsonify({
+
             "status": "error",
+
             "message": "gTTS is not installed on this server."
+
         }), 500
 
     audio_id = str(uuid.uuid4())
@@ -835,6 +902,14 @@ def generate_tts():
                 "TTS audio file was not created."
             )
 
+        audio_size = os.path.getsize(audio_path)
+
+        if audio_size < 100:
+
+            raise RuntimeError(
+                "Generated TTS audio is empty."
+            )
+
         audio_url = (
             PUBLIC_BASE_URL +
             "/audio/" +
@@ -851,24 +926,34 @@ def generate_tts():
 
             "audio_url": audio_url,
 
-            "filename": audio_filename
+            "audio_id": audio_id,
+
+            "filename": audio_filename,
+
+            "size_bytes": audio_size
 
         }), 200
 
     except Exception as error:
 
         if os.path.exists(audio_path):
-            os.remove(audio_path)
+
+            try:
+                os.remove(audio_path)
+            except OSError:
+                pass
 
         app.logger.exception(
-            "TTS GENERATION FAILED"
+            "GRACEWAY TTS FAILED"
         )
 
         return jsonify({
 
             "status": "error",
 
-            "message": str(error)
+            "message": str(error),
+
+            "details": traceback.format_exc()[-3000:]
 
         }), 500
 
@@ -883,15 +968,21 @@ def serve_audio(filename):
     if os.path.basename(filename) != filename:
 
         return jsonify({
+
             "status": "error",
+
             "message": "Invalid filename."
+
         }), 400
 
     if not filename.lower().endswith(".mp3"):
 
         return jsonify({
+
             "status": "error",
+
             "message": "Invalid audio format."
+
         }), 400
 
     file_path = os.path.join(
@@ -902,8 +993,11 @@ def serve_audio(filename):
     if not os.path.isfile(file_path):
 
         return jsonify({
+
             "status": "error",
+
             "message": "Audio not found."
+
         }), 404
 
     return send_from_directory(
@@ -916,14 +1010,16 @@ def serve_audio(filename):
 
 
 # ==========================================
-# LOCAL DEVELOPMENT STARTUP
-# Render uses Gunicorn from Dockerfile.
+# START SERVER
 # ==========================================
 
 if __name__ == "__main__":
 
+    port = int(
+        os.environ.get("PORT", 10000)
+    )
+
     app.run(
         host="0.0.0.0",
-        port=int(os.environ.get("PORT", 10000)),
-        debug=False
+        port=port
     )
