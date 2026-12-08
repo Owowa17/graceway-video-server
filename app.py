@@ -27,7 +27,7 @@ PUBLIC_BASE_URL = os.environ.get(
 # ✅ FIXED: Replaced the broken Google Drive link with a reliable CDN link
 BACKGROUND_URL = os.environ.get(
     "BACKGROUND_VIDEO_URL",
-    "https://cdn.pixabay.com/video/2022/12/11/143013-780696409_large.mp4"
+    "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"
 ).strip()
 
 # ✅ Your Graceway Logo URL from GitHub
