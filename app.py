@@ -26,7 +26,7 @@ PUBLIC_BASE_URL = os.environ.get(
 
 BACKGROUND_URL = os.environ.get(
     "BACKGROUND_VIDEO_URL",
-    "https://cdn.pixabay.com/video/2022/12/11/143013-780696409_large.mp4"
+    "https://drive.google.com/uc?export=download&id=15hjo1NJ2i5lz2fW6s3iZ2eDabfdlEOn7" # ❌ THIS IS BROKEN
 ).strip()
 
 # ✅ NEW: Your Graceway Logo URL from GitHub
