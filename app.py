@@ -195,20 +195,22 @@ def render():
             if not os.path.exists(FONT):
                 raise RuntimeError("Graceway font file not found.")
 
-            # ✅ FIXED: Reduced resolution to 720x1280 to save RAM
+            # 3. FFMPEG FILTER COMPLEX 
+            # ✅ FIXED: Moved the title down to y=200 to avoid the logo
             video_filter = (
                 "[0:v]scale=720:1280:force_original_aspect_ratio=increase,"
                 "crop=720:1280,"
-                f"drawtext=fontfile={FONT}:textfile={title_file}:expansion=none:fontcolor=white:fontsize=48:x=(w-text_w)/2:y=120:box=1:boxcolor=black@0.55:boxborderw=20,"
+                f"drawtext=fontfile={FONT}:textfile={title_file}:expansion=none:fontcolor=white:fontsize=48:x=(w-text_w)/2:y=200:box=1:boxcolor=black@0.55:boxborderw=20,"
                 f"drawtext=fontfile={FONT}:textfile={caption_file}:expansion=none:fontcolor=white:fontsize=26:x=(w-text_w)/2:y=h-text_h-180:box=1:boxcolor=black@0.45:boxborderw=15[bg];"
             )
             
             if has_logo:
-                video_filter += "[1:v]scale=80:-1[logo];[bg][logo]overlay=W-w-25:25[out]"
+                # ✅ FIXED: Scaled logo slightly smaller and pushed it to the corner
+                video_filter += "[1:v]scale=70:-1[logo];[bg][logo]overlay=W-w-20:20[out]"
             else:
                 video_filter += "[bg]null[out]"
 
-            # ✅ FIXED: Added -preset ultrafast and -threads 1 to save RAM
+            # 4. FFMPEG COMMAND
             command = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-stream_loop", "-1", "-i", background_file, 
@@ -223,9 +225,9 @@ def render():
                 "-map", "[out]", 
                 "-map", "2:a:0" if has_logo else "1:a:0",
                 "-c:v", "libx264", 
-                "-preset", "ultrafast", # ✅ Memory saver
-                "-crf", "28",           # ✅ Memory saver
-                "-threads", "1",        # ✅ Memory saver
+                "-preset", "ultrafast",
+                "-crf", "28",
+                "-threads", "1",
                 "-c:a", "aac", "-b:a", "128k",
                 "-pix_fmt", "yuv420p",
                 "-shortest", "-movflags", "+faststart",
