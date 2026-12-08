@@ -24,12 +24,13 @@ PUBLIC_BASE_URL = os.environ.get(
     "https://graceway-video-server.onrender.com"
 ).rstrip("/")
 
+# ✅ FIXED: Replaced the broken Google Drive link with a reliable CDN link
 BACKGROUND_URL = os.environ.get(
     "BACKGROUND_VIDEO_URL",
-    "https://drive.google.com/uc?export=download&id=15hjo1NJ2i5lz2fW6s3iZ2eDabfdlEOn7" # ❌ THIS IS BROKEN
+    "https://cdn.pixabay.com/video/2022/12/11/143013-780696409_large.mp4"
 ).strip()
 
-# ✅ NEW: Your Graceway Logo URL from GitHub
+# ✅ Your Graceway Logo URL from GitHub
 LOGO_URL = "https://raw.githubusercontent.com/Owowa17/graceway-ministries-app/main/assets/icon.png"
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
@@ -160,7 +161,7 @@ def render():
         with tempfile.TemporaryDirectory() as temp_dir:
             background_file = os.path.join(temp_dir, "background.mp4")
             audio_file = os.path.join(temp_dir, "audio.mp3")
-            logo_file = os.path.join(temp_dir, "logo.png") # ✅ Logo file
+            logo_file = os.path.join(temp_dir, "logo.png")
             title_file = os.path.join(temp_dir, "title.txt")
             caption_file = os.path.join(temp_dir, "caption.txt")
 
@@ -173,9 +174,12 @@ def render():
             download_file(audio_url, audio_file, MAX_AUDIO_SIZE, "NARRATION AUDIO")
             validate_media_file(audio_file, "NARRATION AUDIO")
 
+            # Try to download logo, but don't crash if it fails
+            has_logo = False
             app.logger.info("Downloading logo...")
             try:
                 download_file(LOGO_URL, logo_file, MAX_LOGO_SIZE, "LOGO")
+                has_logo = os.path.exists(logo_file) and os.path.getsize(logo_file) > 0
             except Exception as e:
                 app.logger.warning(f"Could not download logo: {e}. Rendering without logo.")
 
@@ -189,37 +193,44 @@ def render():
             if not os.path.exists(FONT):
                 raise RuntimeError("Graceway font file not found.")
 
-            # 3. FFMPEG FILTER COMPLEX (Overlay Logo + Text)
-            # We use filter_complex because we have multiple inputs (video, logo, audio)
+            # 3. FFMPEG FILTER COMPLEX 
+            # ✅ FIXED: Removed 'text_encoding=utf8:' which crashed your specific FFmpeg build
             video_filter = (
                 "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
                 "crop=1080:1920,"
-                f"drawtext=fontfile={FONT}:textfile={title_file}:text_encoding=utf8:expansion=none:fontcolor=white:fontsize=72:x=(w-text_w)/2:y=180:box=1:boxcolor=black@0.55:boxborderw=25,"
-                f"drawtext=fontfile={FONT}:textfile={caption_file}:text_encoding=utf8:expansion=none:fontcolor=white:fontsize=38:x=(w-text_w)/2:y=h-text_h-250:box=1:boxcolor=black@0.45:boxborderw=20[bg];"
+                f"drawtext=fontfile={FONT}:textfile={title_file}:expansion=none:fontcolor=white:fontsize=72:x=(w-text_w)/2:y=180:box=1:boxcolor=black@0.55:boxborderw=25,"
+                f"drawtext=fontfile={FONT}:textfile={caption_file}:expansion=none:fontcolor=white:fontsize=38:x=(w-text_w)/2:y=h-text_h-250:box=1:boxcolor=black@0.45:boxborderw=20[bg];"
             )
             
-            # Add the logo overlay if the logo successfully downloaded
-            if os.path.exists(logo_file):
+            # ✅ FIXED: Only add the logo overlay filter if the logo successfully downloaded
+            if has_logo:
                 video_filter += "[1:v]scale=120:-1[logo];[bg][logo]overlay=W-w-40:40[out]"
             else:
-                video_filter += "[bg]null[out]" # Just pass the background if no logo
+                video_filter += "[bg]null[out]"
 
             # 4. FFMPEG COMMAND
+            # ✅ FIXED: Build the command dynamically based on whether the logo exists
             command = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-stream_loop", "-1", "-i", background_file, # Input 0 (Video)
-                "-i", logo_file,                              # Input 1 (Logo)
-                "-i", audio_file,                             # Input 2 (Audio)
+            ]
+
+            if has_logo:
+                command.extend(["-i", logo_file]) # Input 1 (Logo) - only if it exists
+
+            command.extend([
+                "-i", audio_file, # Input 1 or 2 (Audio)
                 "-filter_complex", video_filter,
-                "-map", "[out]", "-map", "2:a:0",             # Map the processed video and the audio
+                "-map", "[out]", 
+                "-map", "2:a:0" if has_logo else "1:a:0", # Map audio correctly based on input index
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                 "-c:a", "aac", "-b:a", "192k",
                 "-pix_fmt", "yuv420p",
                 "-shortest", "-movflags", "+faststart",
                 output_path
-            ]
+            ])
 
-            app.logger.info("Starting FFmpeg rendering with Logo...")
+            app.logger.info("Starting FFmpeg rendering...")
             result = subprocess.run(command, capture_output=True, text=True, timeout=600)
 
             if result.returncode != 0:
