@@ -24,13 +24,11 @@ PUBLIC_BASE_URL = os.environ.get(
     "https://graceway-video-server.onrender.com"
 ).rstrip("/")
 
-# ✅ FIXED: Replaced Google bucket with a bulletproof GitHub CDN link
 BACKGROUND_URL = os.environ.get(
     "BACKGROUND_VIDEO_URL",
     "https://raw.githubusercontent.com/mediaelement/mediaelement-files/master/big_buck_bunny.mp4"
 ).strip()
 
-# ✅ Your Graceway Logo URL from GitHub
 LOGO_URL = "https://raw.githubusercontent.com/Owowa17/graceway-ministries-app/main/assets/icon.png"
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
@@ -51,7 +49,6 @@ def download_file(url, destination, max_size, label):
     if not parsed.hostname:
         raise ValueError(label + ": Invalid download hostname.")
 
-    # ✅ FIXED: Spoofing a real Chrome browser to bypass 403 blocks
     req = urllib.request.Request(
         url,
         headers={
@@ -180,7 +177,6 @@ def render():
             download_file(audio_url, audio_file, MAX_AUDIO_SIZE, "NARRATION AUDIO")
             validate_media_file(audio_file, "NARRATION AUDIO")
 
-            # Try to download logo, but don't crash if it fails
             has_logo = False
             app.logger.info("Downloading logo...")
             try:
@@ -199,35 +195,38 @@ def render():
             if not os.path.exists(FONT):
                 raise RuntimeError("Graceway font file not found.")
 
-            # 3. FFMPEG FILTER COMPLEX 
+            # ✅ FIXED: Reduced resolution to 720x1280 to save RAM
             video_filter = (
-                "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-                "crop=1080:1920,"
-                f"drawtext=fontfile={FONT}:textfile={title_file}:expansion=none:fontcolor=white:fontsize=72:x=(w-text_w)/2:y=180:box=1:boxcolor=black@0.55:boxborderw=25,"
-                f"drawtext=fontfile={FONT}:textfile={caption_file}:expansion=none:fontcolor=white:fontsize=38:x=(w-text_w)/2:y=h-text_h-250:box=1:boxcolor=black@0.45:boxborderw=20[bg];"
+                "[0:v]scale=720:1280:force_original_aspect_ratio=increase,"
+                "crop=720:1280,"
+                f"drawtext=fontfile={FONT}:textfile={title_file}:expansion=none:fontcolor=white:fontsize=48:x=(w-text_w)/2:y=120:box=1:boxcolor=black@0.55:boxborderw=20,"
+                f"drawtext=fontfile={FONT}:textfile={caption_file}:expansion=none:fontcolor=white:fontsize=26:x=(w-text_w)/2:y=h-text_h-180:box=1:boxcolor=black@0.45:boxborderw=15[bg];"
             )
             
             if has_logo:
-                video_filter += "[1:v]scale=120:-1[logo];[bg][logo]overlay=W-w-40:40[out]"
+                video_filter += "[1:v]scale=80:-1[logo];[bg][logo]overlay=W-w-25:25[out]"
             else:
                 video_filter += "[bg]null[out]"
 
-            # 4. FFMPEG COMMAND
+            # ✅ FIXED: Added -preset ultrafast and -threads 1 to save RAM
             command = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                "-stream_loop", "-1", "-i", background_file, # Input 0 (Video)
+                "-stream_loop", "-1", "-i", background_file, 
             ]
 
             if has_logo:
-                command.extend(["-i", logo_file]) # Input 1 (Logo) - only if it exists
+                command.extend(["-i", logo_file])
 
             command.extend([
-                "-i", audio_file, # Input 1 or 2 (Audio)
+                "-i", audio_file, 
                 "-filter_complex", video_filter,
                 "-map", "[out]", 
-                "-map", "2:a:0" if has_logo else "1:a:0", # Map audio correctly based on input index
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-                "-c:a", "aac", "-b:a", "192k",
+                "-map", "2:a:0" if has_logo else "1:a:0",
+                "-c:v", "libx264", 
+                "-preset", "ultrafast", # ✅ Memory saver
+                "-crf", "28",           # ✅ Memory saver
+                "-threads", "1",        # ✅ Memory saver
+                "-c:a", "aac", "-b:a", "128k",
                 "-pix_fmt", "yuv420p",
                 "-shortest", "-movflags", "+faststart",
                 output_path
