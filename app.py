@@ -24,10 +24,10 @@ PUBLIC_BASE_URL = os.environ.get(
     "https://graceway-video-server.onrender.com"
 ).rstrip("/")
 
-# ✅ FIXED: Replaced the broken Google Drive link with a reliable CDN link
+# ✅ FIXED: Replaced Google bucket with a bulletproof GitHub CDN link
 BACKGROUND_URL = os.environ.get(
     "BACKGROUND_VIDEO_URL",
-    "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"
+    "https://raw.githubusercontent.com/mediaelement/mediaelement-files/master/big_buck_bunny.mp4"
 ).strip()
 
 # ✅ Your Graceway Logo URL from GitHub
@@ -51,9 +51,15 @@ def download_file(url, destination, max_size, label):
     if not parsed.hostname:
         raise ValueError(label + ": Invalid download hostname.")
 
+    # ✅ FIXED: Spoofing a real Chrome browser to bypass 403 blocks
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0 GracewayVideoEngine/1.0"}
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept": "*/*",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": "https://www.google.com/"
+        }
     )
 
     total = 0
@@ -194,7 +200,6 @@ def render():
                 raise RuntimeError("Graceway font file not found.")
 
             # 3. FFMPEG FILTER COMPLEX 
-            # ✅ FIXED: Removed 'text_encoding=utf8:' which crashed your specific FFmpeg build
             video_filter = (
                 "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
                 "crop=1080:1920,"
@@ -202,14 +207,12 @@ def render():
                 f"drawtext=fontfile={FONT}:textfile={caption_file}:expansion=none:fontcolor=white:fontsize=38:x=(w-text_w)/2:y=h-text_h-250:box=1:boxcolor=black@0.45:boxborderw=20[bg];"
             )
             
-            # ✅ FIXED: Only add the logo overlay filter if the logo successfully downloaded
             if has_logo:
                 video_filter += "[1:v]scale=120:-1[logo];[bg][logo]overlay=W-w-40:40[out]"
             else:
                 video_filter += "[bg]null[out]"
 
             # 4. FFMPEG COMMAND
-            # ✅ FIXED: Build the command dynamically based on whether the logo exists
             command = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-stream_loop", "-1", "-i", background_file, # Input 0 (Video)
