@@ -4,7 +4,8 @@ import hmac
 import json
 import logging
 import os
-import secrets
+import re
+import socket
 import subprocess
 import tempfile
 import textwrap
@@ -18,30 +19,18 @@ from ipaddress import ip_address
 from flask import Flask, request, jsonify, send_from_directory
 
 
-# ==========================================
-# OPTIONAL EDGE TTS IMPORT
-# ==========================================
-
-try:
-    import edge_tts
-except ImportError:
-    edge_tts = None
-
-
-# ==========================================
-# FLASK APPLICATION
-# ==========================================
+# =====================================================
+# GRACEWAY VIDEO SERVER
+# =====================================================
 
 app = Flask(__name__)
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(message)s"
+)
 
 app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
-
-
-# ==========================================
-# GRACEWAY VIDEO SERVER SETTINGS
-# ==========================================
 
 VIDEO_DIR = os.environ.get(
     "VIDEO_DIR",
@@ -81,44 +70,71 @@ MAX_LOGO_SIZE = 5 * 1024 * 1024
 
 MAX_TTS_CHARACTERS = 3000
 
+RENDER_TIMEOUT = 600
+DOWNLOAD_TIMEOUT = 90
 
-# ==========================================
+
+# =====================================================
+# OPTIONAL EDGE TTS
+# =====================================================
+
+try:
+    import edge_tts
+except ImportError:
+    edge_tts = None
+
+
+# =====================================================
+# COMMON RESPONSES
+# =====================================================
+
+def success(data, status=200):
+    return jsonify({
+        "status": "success",
+        **data
+    }), status
+
+
+def failure(message, status=400):
+    return jsonify({
+        "status": "error",
+        "message": str(message)
+    }), status
+
+
+# =====================================================
 # API AUTHENTICATION
-# ==========================================
+# =====================================================
 
-def authorized():
+def require_api_token():
     """
-    If GRACEWAY_API_TOKEN is configured on Render,
-    protected endpoints require X-App-Token.
+    Protected endpoints require GRACEWAY_API_TOKEN.
 
-    If the environment variable is empty, authentication
-    is disabled for backward compatibility.
+    Set the same token in Google Apps Script
+    Script Properties and Render environment variables.
     """
 
     if not API_TOKEN:
-        return True
+        return failure(
+            "Server authentication is not configured. "
+            "Set GRACEWAY_API_TOKEN on Render.",
+            503
+        )
 
-    supplied_token = request.headers.get("X-App-Token", "")
+    supplied = request.headers.get("X-App-Token", "")
 
-    return hmac.compare_digest(
-        supplied_token,
-        API_TOKEN
-    )
-
-
-def require_api_token():
-    if not authorized():
-        return jsonify({
-            "status": "error",
-            "message": "Unauthorized. Invalid or missing API token."
-        }), 401
+    if not hmac.compare_digest(supplied, API_TOKEN):
+        return failure(
+            "Unauthorized. Invalid or missing API token.",
+            401
+        )
 
     return None
 
 
-# ==========================================
-# DOWNLOAD URL VALIDATION
-# ==========================================
+# =====================================================
+# URL AND NETWORK VALIDATION
+# =====================================================
 
 def validate_download_url(url, label):
     if not url:
@@ -128,22 +144,22 @@ def validate_download_url(url, label):
 
     if parsed.scheme != "https":
         raise ValueError(
-            label + ": Only HTTPS download URLs are allowed."
+            label + ": Only HTTPS URLs are allowed."
         )
 
     if not parsed.hostname:
-        raise ValueError(label + ": Invalid download hostname.")
+        raise ValueError(label + ": Invalid hostname.")
 
     if parsed.username or parsed.password:
         raise ValueError(
-            label + ": URLs containing credentials are not allowed."
+            label + ": URLs containing credentials are forbidden."
         )
 
     hostname = parsed.hostname.lower()
 
-    if hostname in ("localhost",):
+    if hostname == "localhost":
         raise ValueError(
-            label + ": Localhost URLs are not allowed."
+            label + ": Localhost is not allowed."
         )
 
     try:
@@ -151,28 +167,84 @@ def validate_download_url(url, label):
 
         if not address.is_global:
             raise ValueError(
-                label + ": Private or non-public IP addresses are not allowed."
+                label + ": Private IP addresses are forbidden."
             )
 
     except ValueError as error:
-        if "not allowed" in str(error):
+        if "forbidden" in str(error):
             raise
+
+    # Check DNS results to reject private or local destinations.
+    try:
+        addresses = socket.getaddrinfo(
+            hostname,
+            parsed.port or 443,
+            type=socket.SOCK_STREAM
+        )
+
+        if not addresses:
+            raise ValueError(
+                label + ": Hostname could not be resolved."
+            )
+
+        for address_info in addresses:
+            resolved = ip_address(address_info[4][0])
+
+            if not resolved.is_global:
+                raise ValueError(
+                    label + ": Host resolves to a non-public IP."
+                )
+
+    except socket.gaierror as error:
+        raise ValueError(
+            label + ": DNS lookup failed: " + str(error)
+        )
 
     return parsed
 
 
-# ==========================================
-# DOWNLOAD FILES
-# ==========================================
+class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+
+    def redirect_request(
+        self,
+        req,
+        fp,
+        code,
+        msg,
+        headers,
+        newurl
+    ):
+        validate_download_url(
+            newurl,
+            "REDIRECT"
+        )
+
+        return super().redirect_request(
+            req,
+            fp,
+            code,
+            msg,
+            headers,
+            newurl
+        )
+
+
+# =====================================================
+# SAFE FILE DOWNLOAD
+# =====================================================
 
 def download_file(url, destination, max_size, label):
 
     validate_download_url(url, label)
 
+    opener = urllib.request.build_opener(
+        SafeRedirectHandler()
+    )
+
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "GracewayVideoServer/1.0",
+            "User-Agent": "GracewayVideoServer/2.0",
             "Accept": "*/*"
         }
     )
@@ -180,9 +252,9 @@ def download_file(url, destination, max_size, label):
     total = 0
 
     try:
-        with urllib.request.urlopen(
+        with opener.open(
             req,
-            timeout=90
+            timeout=DOWNLOAD_TIMEOUT
         ) as response:
 
             content_type = response.headers.get(
@@ -192,25 +264,22 @@ def download_file(url, destination, max_size, label):
 
             if "text/html" in content_type:
                 raise ValueError(
-                    label + ": URL returned HTML instead of a media file."
+                    label + ": URL returned HTML, not media."
                 )
 
-            content_length = response.headers.get("Content-Length")
+            content_length = response.headers.get(
+                "Content-Length"
+            )
 
             if content_length:
-                try:
-                    if int(content_length) > max_size:
-                        raise ValueError(
-                            label + ": Download exceeds size limit."
-                        )
-                except ValueError as error:
-                    if "exceeds size limit" in str(error):
-                        raise
+                if int(content_length) > max_size:
+                    raise ValueError(
+                        label + ": File exceeds the size limit."
+                    )
 
             with open(destination, "wb") as output:
 
                 while True:
-
                     chunk = response.read(1024 * 1024)
 
                     if not chunk:
@@ -220,7 +289,7 @@ def download_file(url, destination, max_size, label):
 
                     if total > max_size:
                         raise ValueError(
-                            label + ": Download exceeds size limit."
+                            label + ": File exceeds the size limit."
                         )
 
                     output.write(chunk)
@@ -231,42 +300,57 @@ def download_file(url, destination, max_size, label):
             )
 
         app.logger.info(
-            "%s downloaded successfully: %s bytes; Content-Type: %s",
+            "%s downloaded: %s bytes",
             label,
-            total,
-            content_type
+            total
         )
 
-    except urllib.error.HTTPError as error:
+        return total
 
+    except urllib.error.HTTPError as error:
         raise RuntimeError(
-            label + " download failed. HTTP "
-            + str(error.code) + ": " + str(error.reason)
+            label + " HTTP error "
+            + str(error.code)
+            + ": "
+            + str(error.reason)
         )
 
     except urllib.error.URLError as error:
-
         raise RuntimeError(
-            label + " connection failed: " + str(error.reason)
+            label + " connection failed: "
+            + str(error.reason)
         )
 
-    return total
 
+# =====================================================
+# FFMPEG UTILITIES
+# =====================================================
 
-# ==========================================
-# MEDIA VALIDATION
-# ==========================================
+def executable_available(name):
+    try:
+        result = subprocess.run(
+            [name, "-version"],
+            capture_output=True,
+            text=True,
+            timeout=15
+        )
+
+        return result.returncode == 0
+
+    except Exception:
+        return False
+
 
 def validate_media_file(path, label):
 
-    if not os.path.exists(path):
+    if not os.path.isfile(path):
         raise RuntimeError(
             label + ": File does not exist."
         )
 
     if os.path.getsize(path) < 100:
         raise RuntimeError(
-            label + ": File is too small or empty."
+            label + ": File is empty or invalid."
         )
 
     result = subprocess.run(
@@ -287,66 +371,61 @@ def validate_media_file(path, label):
 
     if result.returncode != 0:
         raise RuntimeError(
-            label + " is not a valid media file:\n"
+            label + " validation failed: "
             + result.stderr[-2000:]
         )
 
     try:
-        media_info = json.loads(result.stdout)
-
+        info = json.loads(result.stdout)
     except Exception:
         raise RuntimeError(
-            label + ": FFprobe returned invalid information."
+            label + ": Invalid FFprobe response."
         )
 
-    streams = media_info.get("streams", [])
+    streams = info.get("streams", [])
 
     if not streams:
         raise RuntimeError(
             label + ": No media streams found."
         )
 
+    stream_types = [
+        stream.get("codec_type")
+        for stream in streams
+    ]
+
     if label == "BACKGROUND VIDEO":
-        if not any(
-            stream.get("codec_type") == "video"
-            for stream in streams
-        ):
+        if "video" not in stream_types:
             raise RuntimeError(
-                "BACKGROUND VIDEO contains no video stream."
+                "Background file has no video stream."
             )
 
-    if label == "NARRATION AUDIO":
-        if not any(
-            stream.get("codec_type") == "audio"
-            for stream in streams
-        ):
+    elif label == "NARRATION AUDIO":
+        if "audio" not in stream_types:
             raise RuntimeError(
-                "NARRATION AUDIO contains no audio stream."
+                "Narration file has no audio stream."
             )
 
-    if label == "GENERATED VIDEO":
-        if not any(
-            stream.get("codec_type") == "video"
-            for stream in streams
-        ):
+    elif label == "GENERATED VIDEO":
+        if "video" not in stream_types:
             raise RuntimeError(
-                "GENERATED VIDEO contains no video stream."
+                "Generated file has no video stream."
             )
 
-    app.logger.info("%s validation successful.", label)
+        if "audio" not in stream_types:
+            raise RuntimeError(
+                "Generated file has no audio stream."
+            )
 
-    return media_info
+    return info
 
-
-# ==========================================
-# TEXT PREPARATION
-# ==========================================
 
 def prepare_text(value, width, limit):
 
-    value = str(value or "").strip()
+    value = str(value or "").strip()[:limit]
 
-    value = value[:limit]
+    if not value:
+        return ""
 
     return "\n".join(
         textwrap.wrap(
@@ -358,30 +437,163 @@ def prepare_text(value, width, limit):
     )
 
 
-# ==========================================
+def escape_filter_path(value):
+    """
+    Escape file paths used inside FFmpeg filter expressions.
+    """
+
+    value = str(value)
+
+    replacements = {
+        "\\": "\\\\",
+        ":": "\\:",
+        "'": "\\'",
+        ",": "\\,",
+        "[": "\\[",
+        "]": "\\]",
+        ";": "\\;"
+    }
+
+    for old, new in replacements.items():
+        value = value.replace(old, new)
+
+    return value
+
+
+# =====================================================
 # HEALTH CHECK
-# ==========================================
+# =====================================================
 
 @app.route("/", methods=["GET"])
 @app.route("/health", methods=["GET"])
 def health():
 
+    ffmpeg_ok = executable_available("ffmpeg")
+    ffprobe_ok = executable_available("ffprobe")
+
     return jsonify({
-        "status": "success",
-        "message": "Graceway Video Server is running.",
+        "status": (
+            "success"
+            if ffmpeg_ok and ffprobe_ok
+            else "degraded"
+        ),
+        "message": "Graceway Video Server",
         "tts_available": edge_tts is not None,
-        "ffmpeg_available": (
-            subprocess.run(
-                ["ffmpeg", "-version"],
-                capture_output=True
-            ).returncode == 0
-        )
+        "ffmpeg_available": ffmpeg_ok,
+        "ffprobe_available": ffprobe_ok,
+        "authentication_configured": bool(API_TOKEN)
     }), 200
 
 
-# ==========================================
+# =====================================================
+# EDGE TTS GENERATION
+# =====================================================
+
+@app.route("/tts", methods=["POST"])
+def generate_tts():
+
+    auth_error = require_api_token()
+
+    if auth_error:
+        return auth_error
+
+    if edge_tts is None:
+        return failure(
+            "edge-tts is not installed.",
+            503
+        )
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return failure("A valid JSON body is required.")
+
+    text = str(data.get("text") or "").strip()
+
+    voice = str(
+        data.get("voice") or "en-NG-EzinneNeural"
+    ).strip()
+
+    if not text:
+        return failure("Text is required.")
+
+    if len(text) > MAX_TTS_CHARACTERS:
+        return failure(
+            "Text exceeds the "
+            + str(MAX_TTS_CHARACTERS)
+            + " character limit."
+        )
+
+    if (
+        len(voice) > 100
+        or not re.fullmatch(r"[A-Za-z0-9_-]+", voice)
+    ):
+        return failure("Invalid voice name.")
+
+    audio_file = str(uuid.uuid4()) + ".mp3"
+
+    audio_path = os.path.join(
+        VIDEO_DIR,
+        audio_file
+    )
+
+    try:
+
+        async def create_audio():
+
+            communicate = edge_tts.Communicate(
+                text,
+                voice
+            )
+
+            await communicate.save(audio_path)
+
+        asyncio.run(create_audio())
+
+        if (
+            not os.path.isfile(audio_path)
+            or os.path.getsize(audio_path) < 1000
+        ):
+            raise RuntimeError(
+                "The voice service returned no usable audio."
+            )
+
+        audio_url = (
+            PUBLIC_BASE_URL
+            + "/audio/"
+            + audio_file
+        )
+
+        app.logger.info(
+            "TTS generated successfully: %s",
+            audio_file
+        )
+
+        return success({
+            "audio_url": audio_url,
+            "audio_file": audio_file,
+            "voice": voice
+        })
+
+    except Exception as error:
+
+        if os.path.exists(audio_path):
+            try:
+                os.remove(audio_path)
+            except OSError:
+                pass
+
+        app.logger.exception("TTS generation failed.")
+
+        return failure(
+            "TTS generation failed: " + str(error),
+            500
+        )
+
+
+# =====================================================
 # VIDEO RENDER ENGINE
-# ==========================================
+# =====================================================
 
 @app.route("/render", methods=["POST"])
 def render():
@@ -391,29 +603,34 @@ def render():
     if auth_error:
         return auth_error
 
-    data = request.get_json(silent=True) or {}
+    if not executable_available("ffmpeg"):
+        return failure("FFmpeg is not installed.", 503)
+
+    if not executable_available("ffprobe"):
+        return failure("FFprobe is not installed.", 503)
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return failure("A valid JSON body is required.")
 
     title = str(
         data.get("title") or "Daily Grace"
-    ).strip()
+    ).strip()[:120]
 
     caption = str(
         data.get("text") or ""
-    ).strip()
+    ).strip()[:1200]
 
     audio_url = str(
         data.get("audio_url") or ""
     ).strip()
 
-    if not caption or not audio_url:
+    if not caption:
+        return failure("Video caption is required.")
 
-        return jsonify({
-            "status": "error",
-            "message": "Missing caption or audio URL."
-        }), 400
-
-    title = title[:120]
-    caption = caption[:1200]
+    if not audio_url:
+        return failure("Narration audio URL is required.")
 
     video_id = str(uuid.uuid4())
 
@@ -453,11 +670,11 @@ def render():
                 "caption.txt"
             )
 
+            # -----------------------------------------
             # 1. DOWNLOAD BACKGROUND VIDEO
+            # -----------------------------------------
 
-            app.logger.info(
-                "Downloading background video..."
-            )
+            app.logger.info("Downloading background video.")
 
             download_file(
                 BACKGROUND_URL,
@@ -471,11 +688,11 @@ def render():
                 "BACKGROUND VIDEO"
             )
 
+            # -----------------------------------------
             # 2. DOWNLOAD NARRATION AUDIO
+            # -----------------------------------------
 
-            app.logger.info(
-                "Downloading narration audio..."
-            )
+            app.logger.info("Downloading narration audio.")
 
             download_file(
                 audio_url,
@@ -489,17 +706,15 @@ def render():
                 "NARRATION AUDIO"
             )
 
+            # -----------------------------------------
             # 3. DOWNLOAD LOGO
+            # -----------------------------------------
 
             has_logo = False
 
             if LOGO_URL:
 
                 try:
-
-                    app.logger.info(
-                        "Downloading Graceway logo..."
-                    )
 
                     download_file(
                         LOGO_URL,
@@ -509,18 +724,20 @@ def render():
                     )
 
                     has_logo = (
-                        os.path.exists(logo_file)
+                        os.path.isfile(logo_file)
                         and os.path.getsize(logo_file) > 0
                     )
 
                 except Exception as error:
 
                     app.logger.warning(
-                        "Logo download failed: %s. Rendering without logo.",
+                        "Logo unavailable; continuing without it: %s",
                         error
                     )
 
+            # -----------------------------------------
             # 4. PREPARE OVERLAY TEXT
+            # -----------------------------------------
 
             with open(
                 title_file,
@@ -542,32 +759,42 @@ def render():
                     prepare_text(caption, 30, 1200)
                 )
 
-            if not os.path.exists(FONT):
+            if not os.path.isfile(FONT):
                 raise RuntimeError(
-                    "Graceway font file not found: " + FONT
+                    "Font file not found: " + FONT
                 )
 
-            # 5. PREPARE FFMPEG FILTERS
+            font_path = escape_filter_path(FONT)
+            title_path = escape_filter_path(title_file)
+            caption_path = escape_filter_path(caption_file)
+
+            # -----------------------------------------
+            # 5. BUILD VIDEO FILTER
+            # -----------------------------------------
 
             video_filter = (
                 "[0:v]"
-                "scale=720:1280:force_original_aspect_ratio=increase,"
+                "scale=720:1280:"
+                "force_original_aspect_ratio=increase,"
                 "crop=720:1280,"
-                f"drawtext=fontfile={FONT}:"
-                f"textfile={title_file}:"
+                "setsar=1,"
+                "fps=30,"
+                f"drawtext=fontfile='{font_path}':"
+                f"textfile='{title_path}':"
                 "expansion=none:"
                 "fontcolor=white:"
-                "fontsize=48:"
+                "fontsize=46:"
                 "x=(w-text_w)/2:"
-                "y=200:"
+                "y=180:"
                 "box=1:"
                 "boxcolor=black@0.55:"
                 "boxborderw=20,"
-                f"drawtext=fontfile={FONT}:"
-                f"textfile={caption_file}:"
+                f"drawtext=fontfile='{font_path}':"
+                f"textfile='{caption_path}':"
                 "expansion=none:"
                 "fontcolor=white:"
-                "fontsize=26:"
+                "fontsize=25:"
+                "line_spacing=12:"
                 "x=(w-text_w)/2:"
                 "y=h-text_h-180:"
                 "box=1:"
@@ -575,12 +802,32 @@ def render():
                 "boxborderw=15[bg];"
             )
 
+            # -----------------------------------------
+            # 6. BUILD INPUTS
+            # -----------------------------------------
+
+            command = [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel", "error",
+                "-y",
+                "-stream_loop", "-1",
+                "-i", background_file
+            ]
+
             if has_logo:
 
+                command.extend([
+                    "-loop", "1",
+                    "-i", logo_file
+                ])
+
                 video_filter += (
-                    "[1:v]scale=70:-1[logo];"
+                    "[1:v]"
+                    "scale=90:-1[logo];"
                     "[bg][logo]"
-                    "overlay=W-w-20:20[out]"
+                    "overlay=W-w-24:24:"
+                    "shortest=1[out]"
                 )
 
                 audio_input_index = "2:a:0"
@@ -591,75 +838,54 @@ def render():
 
                 audio_input_index = "1:a:0"
 
-            # 6. BUILD FFMPEG COMMAND
-
-            command = [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel", "error",
-                "-y",
-
-                "-stream_loop", "-1",
-                "-i", background_file
-            ]
-
-            if has_logo:
-                command.extend([
-                    "-i", logo_file
-                ])
+            # -----------------------------------------
+            # 7. ADD AUDIO AND OUTPUT SETTINGS
+            # -----------------------------------------
 
             command.extend([
                 "-i", audio_file,
-
-                "-filter_complex",
-                video_filter,
-
+                "-filter_complex", video_filter,
                 "-map", "[out]",
                 "-map", audio_input_index,
-
                 "-c:v", "libx264",
                 "-preset", "ultrafast",
-                "-crf", "28",
+                "-crf", "27",
                 "-threads", "1",
-
                 "-c:a", "aac",
                 "-b:a", "128k",
-
                 "-pix_fmt", "yuv420p",
-
                 "-shortest",
                 "-movflags", "+faststart",
-
                 output_path
             ])
 
-            # 7. RENDER VIDEO
+            # -----------------------------------------
+            # 8. RENDER VIDEO
+            # -----------------------------------------
 
             app.logger.info(
-                "Starting Graceway FFmpeg rendering..."
+                "Starting Graceway FFmpeg rendering."
             )
 
             result = subprocess.run(
                 command,
                 capture_output=True,
                 text=True,
-                timeout=600
+                timeout=RENDER_TIMEOUT
             )
 
             if result.returncode != 0:
-
                 raise RuntimeError(
-                    "FFmpeg rendering failed:\n"
+                    "FFmpeg failed: "
                     + result.stderr[-5000:]
                 )
 
             if (
-                not os.path.exists(output_path)
-                or os.path.getsize(output_path) == 0
+                not os.path.isfile(output_path)
+                or os.path.getsize(output_path) < 1000
             ):
-
                 raise RuntimeError(
-                    "Generated video is empty."
+                    "Generated video is empty or invalid."
                 )
 
             validate_media_file(
@@ -668,7 +894,8 @@ def render():
             )
 
             app.logger.info(
-                "GRACEWAY VIDEO RENDER SUCCESSFUL."
+                "Graceway video rendered: %s",
+                video_id
             )
 
         video_url = (
@@ -677,216 +904,132 @@ def render():
             + output_file
         )
 
-        return jsonify({
-            "status": "success",
-            "video_url": video_url,
-            "video_id": video_id
-        }), 200
+        return success({
+            "video_id": video_id,
+            "video_url": video_url
+        })
+
+    except subprocess.TimeoutExpired:
+
+        if os.path.exists(output_path):
+            os.remove(output_path)
+
+        app.logger.exception("Video rendering timed out.")
+
+        return failure(
+            "Video rendering timed out. Try a shorter narration.",
+            504
+        )
 
     except Exception as error:
 
         if os.path.exists(output_path):
-
             try:
                 os.remove(output_path)
-
             except OSError:
                 pass
 
-        app.logger.exception(
-            "GRACEWAY VIDEO RENDER FAILED"
+        app.logger.exception("Video rendering failed.")
+
+        return failure(
+            "Video rendering failed: " + str(error),
+            500
         )
 
-        return jsonify({
-            "status": "error",
-            "message": str(error)
-        }), 500
 
-
-# ==========================================
-# EDGE TTS GENERATION ENGINE
-# ==========================================
-
-@app.route("/tts", methods=["POST"])
-def generate_tts():
-
-    auth_error = require_api_token()
-
-    if auth_error:
-        return auth_error
-
-    data = request.get_json(silent=True) or {}
-
-    text = str(
-        data.get("text") or ""
-    ).strip()
-
-    voice = str(
-        data.get("voice") or "en-NG-EzinneNeural"
-    ).strip()
-
-    if not text:
-
-        return jsonify({
-            "status": "error",
-            "message": "Text is required."
-        }), 400
-
-    if edge_tts is None:
-
-        return jsonify({
-            "status": "error",
-            "message": "edge-tts is not installed on this server."
-        }), 500
-
-    if len(text) > MAX_TTS_CHARACTERS:
-
-        return jsonify({
-            "status": "error",
-            "message": (
-                "Text is too long. Maximum "
-                + str(MAX_TTS_CHARACTERS)
-                + " characters."
-            )
-        }), 400
-
-    # Basic input validation for the voice name.
-
-    if (
-        len(voice) > 100
-        or not voice.replace("-", "").replace("_", "").isalnum()
-    ):
-
-        return jsonify({
-            "status": "error",
-            "message": "Invalid voice name."
-        }), 400
-
-    audio_file = str(uuid.uuid4()) + ".mp3"
-
-    audio_path = os.path.join(
-        VIDEO_DIR,
-        audio_file
-    )
-
-    try:
-
-        async def create_audio():
-
-            communicate = edge_tts.Communicate(
-                text,
-                voice
-            )
-
-            await communicate.save(audio_path)
-
-        # Flask handles this request synchronously.
-        asyncio.run(create_audio())
-
-        if (
-            not os.path.exists(audio_path)
-            or os.path.getsize(audio_path) < 1000
-        ):
-
-            raise RuntimeError(
-                "The voice service returned no usable audio."
-            )
-
-        audio_url = (
-            PUBLIC_BASE_URL
-            + "/audio/"
-            + audio_file
-        )
-
-        app.logger.info(
-            "GRACEWAY TTS SUCCESSFUL: %s",
-            audio_file
-        )
-
-        return jsonify({
-            "status": "success",
-            "audio_url": audio_url,
-            "audio_file": audio_file,
-            "voice": voice
-        }), 200
-
-    except Exception as error:
-
-        if os.path.exists(audio_path):
-
-            try:
-                os.remove(audio_path)
-
-            except OSError:
-                pass
-
-        app.logger.exception(
-            "GRACEWAY TTS GENERATION FAILED"
-        )
-
-        return jsonify({
-            "status": "error",
-            "message": str(error)
-        }), 500
-
-
-# ==========================================
+# =====================================================
 # SERVE GENERATED AUDIO
-# ==========================================
+# =====================================================
 
 @app.route("/audio/<filename>", methods=["GET"])
 def serve_audio(filename):
 
-    if (
-        os.path.basename(filename) != filename
-        or not filename.lower().endswith(".mp3")
+    if not re.fullmatch(
+        r"[a-f0-9-]{36}\.mp3",
+        filename
     ):
-
-        return jsonify({
-            "status": "error",
-            "message": "Invalid audio filename."
-        }), 400
+        return failure("Invalid audio filename.", 400)
 
     return send_from_directory(
         VIDEO_DIR,
         filename,
         mimetype="audio/mpeg",
-        conditional=True
+        conditional=True,
+        max_age=3600
     )
 
 
-# ==========================================
+# =====================================================
 # SERVE GENERATED VIDEOS
-# ==========================================
+# =====================================================
 
 @app.route("/videos/<filename>", methods=["GET"])
 def serve_video(filename):
 
-    if (
-        os.path.basename(filename) != filename
-        or not filename.lower().endswith(".mp4")
+    if not re.fullmatch(
+        r"[a-f0-9-]{36}\.mp4",
+        filename
     ):
-
-        return jsonify({
-            "status": "error",
-            "message": "Invalid video filename."
-        }), 400
+        return failure("Invalid video filename.", 400)
 
     return send_from_directory(
         VIDEO_DIR,
         filename,
         mimetype="video/mp4",
-        conditional=True
+        conditional=True,
+        max_age=3600
     )
 
 
-# ==========================================
+# =====================================================
+# ERROR HANDLERS
+# =====================================================
+
+@app.errorhandler(413)
+def file_too_large(error):
+    return failure(
+        "Request is too large.",
+        413
+    )
+
+
+@app.errorhandler(404)
+def not_found(error):
+    return failure(
+        "Endpoint not found.",
+        404
+    )
+
+
+@app.errorhandler(405)
+def method_not_allowed(error):
+    return failure(
+        "HTTP method not allowed.",
+        405
+    )
+
+
+@app.errorhandler(500)
+def internal_error(error):
+    app.logger.exception("Unexpected server error.")
+    return failure(
+        "Internal server error.",
+        500
+    )
+
+
+# =====================================================
 # START SERVER
-# ==========================================
+# =====================================================
 
 if __name__ == "__main__":
 
+    port = int(
+        os.environ.get("PORT", 10000)
+    )
+
     app.run(
         host="0.0.0.0",
-        port=int(os.environ.get("PORT", 10000))
+        port=port,
+        debug=False
     )
