@@ -1,4 +1,3 @@
-
 import asyncio
 import hmac
 import json
@@ -9,6 +8,7 @@ import socket
 import subprocess
 import tempfile
 import textwrap
+import time
 import uuid
 import urllib.request
 import urllib.error
@@ -69,9 +69,11 @@ MAX_AUDIO_SIZE = 50 * 1024 * 1024
 MAX_LOGO_SIZE = 5 * 1024 * 1024
 
 MAX_TTS_CHARACTERS = 3000
+MAX_CAPTION_CHARACTERS = 600
 
 RENDER_TIMEOUT = 600
 DOWNLOAD_TIMEOUT = 90
+FILE_MAX_AGE_SECONDS = 3600
 
 
 # =====================================================
@@ -109,9 +111,7 @@ def failure(message, status=400):
 def require_api_token():
     """
     Protected endpoints require GRACEWAY_API_TOKEN.
-
-    Set the same token in Google Apps Script
-    Script Properties and Render environment variables.
+    Set the same token in Google Apps Script and Render.
     """
 
     if not API_TOKEN:
@@ -128,6 +128,50 @@ def require_api_token():
             "Unauthorized. Invalid or missing API token.",
             401
         )
+
+    return None
+
+
+# =====================================================
+# FILE CLEANUP & LOCAL AUDIO RESOLUTION
+# =====================================================
+
+def cleanup_old_files(max_age_seconds=FILE_MAX_AGE_SECONDS):
+    """
+    Remove generated audio/video files older than max_age_seconds
+    so Render's /tmp storage does not fill up.
+    """
+    now = time.time()
+    try:
+        for name in os.listdir(VIDEO_DIR):
+            path = os.path.join(VIDEO_DIR, name)
+            if os.path.isfile(path):
+                age = now - os.path.getmtime(path)
+                if age > max_age_seconds:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+
+
+def resolve_local_audio_url(audio_url):
+    """
+    If audio_url points to this server's own /audio/<uuid>.mp3,
+    return the local file path in VIDEO_DIR instead of making
+    an HTTP request back to itself (avoids Gunicorn deadlock
+    and SSRF/DNS validation issues).
+    """
+    prefix = PUBLIC_BASE_URL + "/audio/"
+
+    if audio_url.startswith(prefix):
+        filename = audio_url[len(prefix):].split("?")[0]
+
+        if re.fullmatch(r"[a-f0-9-]{36}\.mp3", filename):
+            local_path = os.path.join(VIDEO_DIR, filename)
+            if os.path.isfile(local_path) and os.path.getsize(local_path) > 1000:
+                return local_path
 
     return None
 
@@ -503,6 +547,8 @@ def generate_tts():
             503
         )
 
+    cleanup_old_files()
+
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
@@ -609,6 +655,8 @@ def render():
     if not executable_available("ffprobe"):
         return failure("FFprobe is not installed.", 503)
 
+    cleanup_old_files()
+
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
@@ -620,7 +668,7 @@ def render():
 
     caption = str(
         data.get("text") or ""
-    ).strip()[:1200]
+    ).strip()[:MAX_CAPTION_CHARACTERS]
 
     audio_url = str(
         data.get("audio_url") or ""
@@ -650,7 +698,7 @@ def render():
                 "background.mp4"
             )
 
-            audio_file = os.path.join(
+            default_audio_file = os.path.join(
                 temp_dir,
                 "audio.mp3"
             )
@@ -689,22 +737,34 @@ def render():
             )
 
             # -----------------------------------------
-            # 2. DOWNLOAD NARRATION AUDIO
+            # 2. RESOLVE OR DOWNLOAD NARRATION AUDIO
             # -----------------------------------------
 
-            app.logger.info("Downloading narration audio.")
+            local_audio = resolve_local_audio_url(audio_url)
 
-            download_file(
-                audio_url,
-                audio_file,
-                MAX_AUDIO_SIZE,
-                "NARRATION AUDIO"
-            )
-
-            validate_media_file(
-                audio_file,
-                "NARRATION AUDIO"
-            )
+            if local_audio:
+                app.logger.info(
+                    "Using local TTS audio: %s",
+                    local_audio
+                )
+                audio_file = local_audio
+                validate_media_file(
+                    audio_file,
+                    "NARRATION AUDIO"
+                )
+            else:
+                app.logger.info("Downloading external narration audio.")
+                audio_file = default_audio_file
+                download_file(
+                    audio_url,
+                    audio_file,
+                    MAX_AUDIO_SIZE,
+                    "NARRATION AUDIO"
+                )
+                validate_media_file(
+                    audio_file,
+                    "NARRATION AUDIO"
+                )
 
             # -----------------------------------------
             # 3. DOWNLOAD LOGO
@@ -756,7 +816,11 @@ def render():
             ) as file:
 
                 file.write(
-                    prepare_text(caption, 30, 1200)
+                    prepare_text(
+                        caption,
+                        30,
+                        MAX_CAPTION_CHARACTERS
+                    )
                 )
 
             if not os.path.isfile(FONT):
