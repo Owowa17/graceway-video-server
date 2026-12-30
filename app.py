@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -19,14 +20,11 @@ from ipaddress import ip_address
 
 from flask import Flask, request, jsonify, send_from_directory
 
+
 # =====================================================
 # GRACEWAY & HEALING MINISTRIES
 # COMPLETE VIDEO SERVER
-# VERSION 3.0.0
-# =====================================================
-
-# =====================================================
-# APP & LOGGING INIT
+# VERSION 3.1.0
 # =====================================================
 
 app = Flask(__name__)
@@ -37,11 +35,11 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
-
 app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
 
+
 # =====================================================
-# OPTIONAL EDGE TTS + GOOGLE TTS FALLBACK
+# OPTIONAL TTS ENGINES
 # =====================================================
 
 edge_tts = None
@@ -76,12 +74,12 @@ except ImportError:
 
 try:
     from gtts import gTTS
-
     gtts_module = gTTS
 
 except ImportError:
     gtts_module = None
     logger.warning("gTTS fallback is not installed.")
+
 
 # =====================================================
 # CONFIGURATION
@@ -124,11 +122,56 @@ MAX_AUDIO_SIZE = 50 * 1024 * 1024
 MAX_LOGO_SIZE = 5 * 1024 * 1024
 
 MAX_TTS_CHARACTERS = 3000
+MAX_TTS_SEGMENT_CHARACTERS = 420
+MAX_TTS_SEGMENTS = 40
+
 MAX_CAPTION_CHARACTERS = 600
 
 RENDER_TIMEOUT = 600
 DOWNLOAD_TIMEOUT = 90
 FILE_MAX_AGE_SECONDS = 3600
+
+TTS_DEFAULT_VOICE = "en-NG-EzinneNeural"
+
+
+# =====================================================
+# NARRATION PROFILES
+# =====================================================
+
+TTS_PROFILES = {
+    "devotional": {
+        "rate": "-8%",
+        "pitch": "+0Hz",
+        "volume": "+0%",
+        "sentence_pause_ms": 420,
+        "paragraph_pause_ms": 900
+    },
+
+    "scripture": {
+        "rate": "-12%",
+        "pitch": "+0Hz",
+        "volume": "+0%",
+        "sentence_pause_ms": 500,
+        "paragraph_pause_ms": 1100
+    },
+
+    "prayer": {
+        "rate": "-7%",
+        "pitch": "+1Hz",
+        "volume": "+0%",
+        "sentence_pause_ms": 450,
+        "paragraph_pause_ms": 1000
+    },
+
+    "encouragement": {
+        "rate": "-5%",
+        "pitch": "+0Hz",
+        "volume": "+0%",
+        "sentence_pause_ms": 350,
+        "paragraph_pause_ms": 750
+    }
+}
+
 
 # =====================================================
 # COMMON RESPONSES
@@ -155,7 +198,6 @@ def failure(message, status=400):
 def require_api_token():
 
     if not API_TOKEN:
-
         return failure(
             "Server authentication is not configured. "
             "Set GRACEWAY_API_TOKEN on Render.",
@@ -167,11 +209,7 @@ def require_api_token():
         ""
     )
 
-    if not hmac.compare_digest(
-        supplied,
-        API_TOKEN
-    ):
-
+    if not hmac.compare_digest(supplied, API_TOKEN):
         return failure(
             "Unauthorized. Invalid or missing API token.",
             401
@@ -191,7 +229,6 @@ def cleanup_old_files(
     now = time.time()
 
     try:
-
         for name in os.listdir(VIDEO_DIR):
 
             path = os.path.join(
@@ -204,10 +241,8 @@ def cleanup_old_files(
                 age = now - os.path.getmtime(path)
 
                 if age > max_age_seconds:
-
                     try:
                         os.remove(path)
-
                     except OSError:
                         pass
 
@@ -221,17 +256,8 @@ def cleanup_old_files(
 
 def resolve_local_audio_url(audio_url):
 
-    """
-    Match /audio/<uuid>.mp3 regardless of hostname.
-
-    This allows /render to reuse locally generated
-    TTS audio instead of downloading it over HTTP.
-    """
-
     try:
-
         parsed = urlparse(audio_url)
-
         path = parsed.path or ""
 
         if path.startswith("/audio/"):
@@ -254,7 +280,6 @@ def resolve_local_audio_url(audio_url):
                     os.path.isfile(local_path)
                     and os.path.getsize(local_path) > 1000
                 ):
-
                     return local_path
 
     except Exception:
@@ -270,7 +295,6 @@ def resolve_local_audio_url(audio_url):
 def validate_download_url(url, label):
 
     if not url:
-
         raise ValueError(
             label + ": Download URL is missing."
         )
@@ -278,19 +302,16 @@ def validate_download_url(url, label):
     parsed = urlparse(url)
 
     if parsed.scheme != "https":
-
         raise ValueError(
             label + ": Only HTTPS URLs are allowed."
         )
 
     if not parsed.hostname:
-
         raise ValueError(
             label + ": Invalid hostname."
         )
 
     if parsed.username or parsed.password:
-
         raise ValueError(
             label + ": URLs containing credentials are forbidden."
         )
@@ -298,28 +319,22 @@ def validate_download_url(url, label):
     hostname = parsed.hostname.lower()
 
     if hostname == "localhost":
-
         raise ValueError(
             label + ": Localhost is not allowed."
         )
 
     try:
-
         address = ip_address(hostname)
 
-        if not address.is_global:
+    except ValueError:
+        address = None
 
-            raise ValueError(
-                label + ": Private IP addresses are forbidden."
-            )
-
-    except ValueError as error:
-
-        if "forbidden" in str(error):
-            raise
+    if address is not None and not address.is_global:
+        raise ValueError(
+            label + ": Private IP addresses are forbidden."
+        )
 
     try:
-
         addresses = socket.getaddrinfo(
             hostname,
             parsed.port or 443,
@@ -327,7 +342,6 @@ def validate_download_url(url, label):
         )
 
         if not addresses:
-
             raise ValueError(
                 label + ": Hostname could not be resolved."
             )
@@ -339,13 +353,11 @@ def validate_download_url(url, label):
             )
 
             if not resolved.is_global:
-
                 raise ValueError(
                     label + ": Host resolves to a non-public IP."
                 )
 
     except socket.gaierror as error:
-
         raise ValueError(
             label + ": DNS lookup failed: " + str(error)
         )
@@ -393,10 +405,7 @@ def download_file(
     label
 ):
 
-    validate_download_url(
-        url,
-        label
-    )
+    validate_download_url(url, label)
 
     opener = urllib.request.build_opener(
         SafeRedirectHandler()
@@ -405,7 +414,7 @@ def download_file(
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "GracewayVideoServer/3.0",
+            "User-Agent": "GracewayVideoServer/3.1",
             "Accept": "*/*"
         }
     )
@@ -413,7 +422,6 @@ def download_file(
     total = 0
 
     try:
-
         with opener.open(
             req,
             timeout=DOWNLOAD_TIMEOUT
@@ -425,7 +433,6 @@ def download_file(
             ).lower()
 
             if "text/html" in content_type:
-
                 raise ValueError(
                     label + ": URL returned HTML, not media."
                 )
@@ -438,7 +445,6 @@ def download_file(
                 content_length
                 and int(content_length) > max_size
             ):
-
                 raise ValueError(
                     label + ": File exceeds the size limit."
                 )
@@ -457,7 +463,6 @@ def download_file(
                     total += len(chunk)
 
                     if total > max_size:
-
                         raise ValueError(
                             label + ": File exceeds the size limit."
                         )
@@ -465,7 +470,6 @@ def download_file(
                     output.write(chunk)
 
         if total == 0:
-
             raise RuntimeError(
                 label + ": Downloaded file is empty."
             )
@@ -479,7 +483,6 @@ def download_file(
         return total
 
     except urllib.error.HTTPError as error:
-
         raise RuntimeError(
             label
             + " HTTP error "
@@ -489,7 +492,6 @@ def download_file(
         )
 
     except urllib.error.URLError as error:
-
         raise RuntimeError(
             label
             + " connection failed: "
@@ -504,7 +506,6 @@ def download_file(
 def executable_available(name):
 
     try:
-
         result = subprocess.run(
             [name, "-version"],
             capture_output=True,
@@ -521,13 +522,11 @@ def executable_available(name):
 def validate_media_file(path, label):
 
     if not os.path.isfile(path):
-
         raise RuntimeError(
             label + ": File does not exist."
         )
 
     if os.path.getsize(path) < 100:
-
         raise RuntimeError(
             label + ": File is empty or invalid."
         )
@@ -549,7 +548,6 @@ def validate_media_file(path, label):
     )
 
     if result.returncode != 0:
-
         raise RuntimeError(
             label
             + " validation failed: "
@@ -557,24 +555,16 @@ def validate_media_file(path, label):
         )
 
     try:
-
-        info = json.loads(
-            result.stdout
-        )
+        info = json.loads(result.stdout)
 
     except Exception:
-
         raise RuntimeError(
             label + ": Invalid FFprobe response."
         )
 
-    streams = info.get(
-        "streams",
-        []
-    )
+    streams = info.get("streams", [])
 
     if not streams:
-
         raise RuntimeError(
             label + ": No media streams found."
         )
@@ -588,7 +578,6 @@ def validate_media_file(path, label):
         label == "BACKGROUND VIDEO"
         and "video" not in stream_types
     ):
-
         raise RuntimeError(
             "Background file has no video stream."
         )
@@ -597,7 +586,6 @@ def validate_media_file(path, label):
         label == "NARRATION AUDIO"
         and "audio" not in stream_types
     ):
-
         raise RuntimeError(
             "Narration file has no audio stream."
         )
@@ -605,13 +593,11 @@ def validate_media_file(path, label):
     elif label == "GENERATED VIDEO":
 
         if "video" not in stream_types:
-
             raise RuntimeError(
                 "Generated file has no video stream."
             )
 
         if "audio" not in stream_types:
-
             raise RuntimeError(
                 "Generated file has no audio stream."
             )
@@ -651,13 +637,347 @@ def escape_filter_path(value):
     }
 
     for old, new in replacements.items():
-
-        value = value.replace(
-            old,
-            new
-        )
+        value = value.replace(old, new)
 
     return value
+
+
+# =====================================================
+# NATURAL NARRATION TEXT PROCESSING
+# =====================================================
+
+def split_long_sentence(sentence, max_chars):
+
+    sentence = sentence.strip()
+
+    if len(sentence) <= max_chars:
+        return [sentence]
+
+    words = sentence.split()
+    chunks = []
+    current = ""
+
+    for word in words:
+
+        candidate = (
+            current + " " + word
+        ).strip()
+
+        if len(candidate) <= max_chars:
+            current = candidate
+
+        else:
+
+            if current:
+                chunks.append(current)
+
+            current = word
+
+    if current:
+        chunks.append(current)
+
+    return chunks
+
+
+def split_narration(text):
+
+    paragraphs = [
+        p.strip()
+        for p in re.split(r"\n\s*\n+", text)
+        if p.strip()
+    ]
+
+    segments = []
+
+    for paragraph_index, paragraph in enumerate(paragraphs):
+
+        sentences = re.split(
+            r"(?<=[.!?])\s+",
+            paragraph
+        )
+
+        sentences = [
+            s.strip()
+            for s in sentences
+            if s.strip()
+        ]
+
+        for sentence_index, sentence in enumerate(sentences):
+
+            pieces = split_long_sentence(
+                sentence,
+                MAX_TTS_SEGMENT_CHARACTERS
+            )
+
+            for piece_index, piece in enumerate(pieces):
+
+                is_last_piece = (
+                    piece_index == len(pieces) - 1
+                )
+
+                is_last_sentence = (
+                    sentence_index == len(sentences) - 1
+                )
+
+                is_last_paragraph = (
+                    paragraph_index == len(paragraphs) - 1
+                )
+
+                if not is_last_piece:
+                    pause_type = "short"
+
+                elif is_last_sentence and not is_last_paragraph:
+                    pause_type = "paragraph"
+
+                elif not is_last_sentence:
+                    pause_type = "sentence"
+
+                else:
+                    pause_type = "none"
+
+                segments.append({
+                    "text": piece,
+                    "pause_type": pause_type
+                })
+
+    if len(segments) > MAX_TTS_SEGMENTS:
+        raise ValueError(
+            "Narration contains too many segments. "
+            "Please shorten the text."
+        )
+
+    return segments
+
+
+# =====================================================
+# TTS AUDIO STITCHING
+# =====================================================
+
+def stitch_audio_segments(
+    segment_files,
+    segments,
+    output_path,
+    sentence_pause_ms,
+    paragraph_pause_ms
+):
+
+    if not segment_files:
+        raise RuntimeError(
+            "No narration audio segments were generated."
+        )
+
+    if len(segment_files) == 1:
+        shutil.copy2(
+            segment_files[0],
+            output_path
+        )
+        return
+
+    if not executable_available("ffmpeg"):
+        raise RuntimeError(
+            "FFmpeg is required for natural audio stitching."
+        )
+
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel", "error",
+        "-y"
+    ]
+
+    filter_parts = []
+    ordered_labels = []
+    input_index = 0
+    label_index = 0
+
+    def add_audio_input(index):
+
+        nonlocal label_index
+
+        label = "a" + str(label_index)
+
+        filter_parts.append(
+            f"[{index}:a:0]"
+            "aresample=24000,"
+            "aformat=sample_fmts=fltp:"
+            "sample_rates=24000:"
+            f"channel_layouts=mono[{label}]"
+        )
+
+        ordered_labels.append(
+            "[" + label + "]"
+        )
+
+        label_index += 1
+
+    for index, segment_file in enumerate(segment_files):
+
+        command.extend([
+            "-i",
+            segment_file
+        ])
+
+        add_audio_input(input_index)
+        input_index += 1
+
+        pause_type = segments[index]["pause_type"]
+
+        if pause_type == "none":
+            continue
+
+        if pause_type == "short":
+            pause_ms = 150
+
+        elif pause_type == "paragraph":
+            pause_ms = paragraph_pause_ms
+
+        else:
+            pause_ms = sentence_pause_ms
+
+        if pause_ms <= 0:
+            continue
+
+        pause_seconds = pause_ms / 1000.0
+
+        command.extend([
+            "-f", "lavfi",
+            "-t", str(pause_seconds),
+            "-i", "anullsrc=r=24000:cl=mono"
+        ])
+
+        add_audio_input(input_index)
+        input_index += 1
+
+    concat_inputs = "".join(ordered_labels)
+
+    filter_parts.append(
+        concat_inputs
+        + f"concat=n={len(ordered_labels)}:v=0:a=1,"
+        + "loudnorm=I=-16:TP=-1.5:LRA=11[out]"
+    )
+
+    command.extend([
+        "-filter_complex",
+        ";".join(filter_parts),
+        "-map", "[out]",
+        "-c:a", "libmp3lame",
+        "-q:a", "3",
+        "-ar", "24000",
+        "-ac", "1",
+        "-id3v2_version", "3",
+        output_path
+    ])
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=180
+    )
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Audio stitching failed: "
+            + result.stderr[-3000:]
+        )
+
+    if (
+        not os.path.isfile(output_path)
+        or os.path.getsize(output_path) < 1000
+    ):
+        raise RuntimeError(
+            "Stitched narration audio is empty."
+        )
+
+
+# =====================================================
+# EDGE TTS SEGMENT GENERATION
+# =====================================================
+
+async def generate_edge_segments(
+    segments,
+    segment_directory,
+    voice,
+    rate,
+    pitch,
+    volume
+):
+
+    files = []
+
+    for index, segment in enumerate(segments):
+
+        segment_file = os.path.join(
+            segment_directory,
+            "edge_segment_"
+            + str(index)
+            + ".mp3"
+        )
+
+        communicate = edge_tts.Communicate(
+            text=segment["text"],
+            voice=voice,
+            rate=rate,
+            pitch=pitch,
+            volume=volume
+        )
+
+        await communicate.save(segment_file)
+
+        if (
+            not os.path.isfile(segment_file)
+            or os.path.getsize(segment_file) < 100
+        ):
+            raise RuntimeError(
+                "Edge TTS returned an empty segment "
+                + str(index + 1)
+            )
+
+        files.append(segment_file)
+
+    return files
+
+
+# =====================================================
+# GOOGLE TTS SEGMENT GENERATION
+# =====================================================
+
+def generate_gtts_segments(
+    segments,
+    segment_directory
+):
+
+    files = []
+
+    for index, segment in enumerate(segments):
+
+        segment_file = os.path.join(
+            segment_directory,
+            "google_segment_"
+            + str(index)
+            + ".mp3"
+        )
+
+        tts = gtts_module(
+            text=segment["text"],
+            lang="en",
+            slow=False
+        )
+
+        tts.save(segment_file)
+
+        if (
+            not os.path.isfile(segment_file)
+            or os.path.getsize(segment_file) < 100
+        ):
+            raise RuntimeError(
+                "Google TTS returned an empty segment "
+                + str(index + 1)
+            )
+
+        files.append(segment_file)
+
+    return files
 
 
 # =====================================================
@@ -668,13 +988,8 @@ def escape_filter_path(value):
 @app.route("/health", methods=["GET"])
 def health():
 
-    ffmpeg_ok = executable_available(
-        "ffmpeg"
-    )
-
-    ffprobe_ok = executable_available(
-        "ffprobe"
-    )
+    ffmpeg_ok = executable_available("ffmpeg")
+    ffprobe_ok = executable_available("ffprobe")
 
     return jsonify({
 
@@ -686,7 +1001,7 @@ def health():
 
         "message": "Graceway Video Server",
 
-        "version": "3.0.0",
+        "version": "3.1.0",
 
         "tts_available": (
             edge_tts is not None
@@ -700,6 +1015,16 @@ def health():
         "gtts_fallback_available": (
             gtts_module is not None
         ),
+
+        "natural_pacing_available": (
+            ffmpeg_ok
+        ),
+
+        "voice_profiles": list(
+            TTS_PROFILES.keys()
+        ),
+
+        "default_voice": TTS_DEFAULT_VOICE,
 
         "ffmpeg_available": ffmpeg_ok,
 
@@ -720,17 +1045,12 @@ def health():
 @app.route("/tts", methods=["POST"])
 def generate_tts():
 
-    # 1. Authentication
-
     auth_error = require_api_token()
 
     if auth_error:
         return auth_error
 
-    # 2. Engine availability
-
     if edge_tts is None and gtts_module is None:
-
         return failure(
             "No TTS engine is installed.",
             503
@@ -738,14 +1058,9 @@ def generate_tts():
 
     cleanup_old_files()
 
-    # 3. Read JSON
-
-    data = request.get_json(
-        silent=True
-    )
+    data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
-
         return failure(
             "A valid JSON body is required."
         )
@@ -755,18 +1070,13 @@ def generate_tts():
     ).strip()
 
     voice = str(
-        data.get("voice")
-        or "en-NG-EzinneNeural"
+        data.get("voice") or TTS_DEFAULT_VOICE
     ).strip()
 
     if not text:
-
-        return failure(
-            "Text is required."
-        )
+        return failure("Text is required.")
 
     if len(text) > MAX_TTS_CHARACTERS:
-
         return failure(
             "Text exceeds the "
             + str(MAX_TTS_CHARACTERS)
@@ -780,88 +1090,132 @@ def generate_tts():
             voice
         )
     ):
+        return failure("Invalid voice name.")
 
+    # -------------------------------------------------
+    # Select narration profile
+    # -------------------------------------------------
+
+    profile = str(
+        data.get("profile") or "devotional"
+    ).strip().lower()
+
+    if profile not in TTS_PROFILES:
         return failure(
-            "Invalid voice name."
+            "Invalid narration profile. Available profiles: "
+            + ", ".join(TTS_PROFILES.keys())
         )
 
-    # 4. Natural speaking controls
+    profile_settings = TTS_PROFILES[profile]
 
     rate = str(
-        data.get("rate") or "-5%"
+        data.get("rate", profile_settings["rate"])
     ).strip()
 
     pitch = str(
-        data.get("pitch") or "+0Hz"
+        data.get("pitch", profile_settings["pitch"])
     ).strip()
 
     volume = str(
-        data.get("volume") or "+0%"
+        data.get("volume", profile_settings["volume"])
     ).strip()
 
-    if not re.fullmatch(
-        r"[+-]\d{1,2}%",
-        rate
-    ):
+    if not re.fullmatch(r"[+-]\d{1,2}%", rate):
+        return failure("Invalid speaking rate.")
 
-        return failure(
-            "Invalid speaking rate."
-        )
+    if not re.fullmatch(r"[+-]\d{1,3}Hz", pitch):
+        return failure("Invalid voice pitch.")
 
-    if not re.fullmatch(
-        r"[+-]\d{1,3}Hz",
-        pitch
-    ):
+    if not re.fullmatch(r"[+-]\d{1,2}%", volume):
+        return failure("Invalid voice volume.")
 
-        return failure(
-            "Invalid voice pitch."
-        )
-
-    if not re.fullmatch(
-        r"[+-]\d{1,2}%",
-        volume
-    ):
-
-        return failure(
-            "Invalid voice volume."
-        )
-
-    rate_value = int(
-        rate[:-1]
-    )
-
-    pitch_value = int(
-        pitch[:-2]
-    )
-
-    volume_value = int(
-        volume[:-1]
-    )
+    rate_value = int(rate[:-1])
+    pitch_value = int(pitch[:-2])
+    volume_value = int(volume[:-1])
 
     if not -20 <= rate_value <= 20:
-
         return failure(
             "Speaking rate must be between -20% and +20%."
         )
 
     if not -100 <= pitch_value <= 100:
-
         return failure(
             "Pitch must be between -100Hz and +100Hz."
         )
 
     if not -20 <= volume_value <= 20:
-
         return failure(
             "Volume must be between -20% and +20%."
         )
 
-    # 5. Unique MP3 filename
+    # -------------------------------------------------
+    # Pause controls
+    # -------------------------------------------------
 
-    audio_file = (
-        str(uuid.uuid4())
-        + ".mp3"
-    )
+    try:
+        sentence_pause_ms = int(
+            data.get(
+                "sentence_pause_ms",
+                profile_settings["sentence_pause_ms"]
+            )
+        )
+
+        paragraph_pause_ms = int(
+            data.get(
+                "paragraph_pause_ms",
+                profile_settings["paragraph_pause_ms"]
+            )
+        )
+
+    except (TypeError, ValueError):
+        return failure(
+            "Pause values must be whole numbers."
+        )
+
+    if not 100 <= sentence_pause_ms <= 1500:
+        return failure(
+            "Sentence pause must be between 100 and 1500 milliseconds."
+        )
+
+    if not 100 <= paragraph_pause_ms <= 2500:
+        return failure(
+            "Paragraph pause must be between 100 and 2500 milliseconds."
+        )
+
+    # -------------------------------------------------
+    # Split narration
+    # -------------------------------------------------
+
+    try:
+        segments = split_narration(text)
+
+    except ValueError as error:
+        return failure(str(error))
+
+    if not segments:
+        return failure(
+            "No usable narration segments were found."
+        )
+
+    # If FFmpeg is unavailable, preserve basic TTS
+    # by synthesizing the complete text as one segment.
+    pacing_enabled = executable_available("ffmpeg")
+
+    if not pacing_enabled:
+        app.logger.warning(
+            "FFmpeg unavailable. Natural pacing disabled."
+        )
+
+        segments = [{
+            "text": text,
+            "pause_type": "none"
+        }]
+
+    # -------------------------------------------------
+    # Create unique audio output
+    # -------------------------------------------------
+
+    audio_file = str(uuid.uuid4()) + ".mp3"
 
     audio_path = os.path.join(
         VIDEO_DIR,
@@ -871,122 +1225,139 @@ def generate_tts():
     engine_used = None
     errors = []
 
-    # 6. Microsoft Edge Neural TTS
+    # -------------------------------------------------
+    # Generate Edge TTS audio
+    # -------------------------------------------------
 
     if edge_tts is not None:
 
         try:
+            with tempfile.TemporaryDirectory(
+                dir=VIDEO_DIR
+            ) as segment_directory:
 
-            async def create_edge_audio():
-
-                communicate = edge_tts.Communicate(
-                    text=text,
-                    voice=voice,
-                    rate=rate,
-                    pitch=pitch,
-                    volume=volume
+                segment_files = asyncio.run(
+                    generate_edge_segments(
+                        segments,
+                        segment_directory,
+                        voice,
+                        rate,
+                        pitch,
+                        volume
+                    )
                 )
 
-                await communicate.save(
-                    audio_path
-                )
+                if pacing_enabled:
 
-            asyncio.run(
-                create_edge_audio()
-            )
+                    stitch_audio_segments(
+                        segment_files,
+                        segments,
+                        audio_path,
+                        sentence_pause_ms,
+                        paragraph_pause_ms
+                    )
 
-            if (
-                os.path.isfile(audio_path)
-                and os.path.getsize(audio_path) > 1000
-            ):
+                else:
+
+                    shutil.copy2(
+                        segment_files[0],
+                        audio_path
+                    )
+
+                if (
+                    not os.path.isfile(audio_path)
+                    or os.path.getsize(audio_path) < 1000
+                ):
+                    raise RuntimeError(
+                        "Edge TTS produced invalid final audio."
+                    )
 
                 engine_used = "edge-tts"
 
-            else:
-
-                raise RuntimeError(
-                    "Edge TTS returned empty audio."
-                )
-
-        except Exception as err:
+        except Exception as error:
 
             errors.append(
-                "Edge-TTS: " + str(err)
+                "Edge-TTS: " + str(error)
             )
 
-            app.logger.warning(
-                "Edge TTS failed, trying fallback: %s",
-                err
+            app.logger.exception(
+                "Edge TTS generation failed."
             )
 
             if os.path.exists(audio_path):
-
                 try:
                     os.remove(audio_path)
-
                 except OSError:
                     pass
 
-    # 7. Google TTS fallback
+    # -------------------------------------------------
+    # Google TTS fallback
+    # -------------------------------------------------
 
-    if (
-        engine_used is None
-        and gtts_module is not None
-    ):
+    if engine_used is None and gtts_module is not None:
 
         try:
+            with tempfile.TemporaryDirectory(
+                dir=VIDEO_DIR
+            ) as segment_directory:
 
-            tts = gtts_module(
-                text=text,
-                lang="en",
-                slow=False
-            )
+                segment_files = generate_gtts_segments(
+                    segments,
+                    segment_directory
+                )
 
-            tts.save(
-                audio_path
-            )
+                if pacing_enabled:
 
-            if (
-                os.path.isfile(audio_path)
-                and os.path.getsize(audio_path) > 1000
-            ):
+                    stitch_audio_segments(
+                        segment_files,
+                        segments,
+                        audio_path,
+                        sentence_pause_ms,
+                        paragraph_pause_ms
+                    )
+
+                else:
+
+                    shutil.copy2(
+                        segment_files[0],
+                        audio_path
+                    )
+
+                if (
+                    not os.path.isfile(audio_path)
+                    or os.path.getsize(audio_path) < 1000
+                ):
+                    raise RuntimeError(
+                        "Google TTS produced invalid final audio."
+                    )
 
                 engine_used = "gtts"
 
-            else:
-
-                raise RuntimeError(
-                    "gTTS returned empty audio."
-                )
-
-        except Exception as err:
+        except Exception as error:
 
             errors.append(
-                "gTTS: " + str(err)
+                "gTTS: " + str(error)
             )
 
-            app.logger.warning(
-                "gTTS fallback failed: %s",
-                err
+            app.logger.exception(
+                "Google TTS fallback failed."
             )
 
             if os.path.exists(audio_path):
-
                 try:
                     os.remove(audio_path)
-
                 except OSError:
                     pass
 
-    # 8. Final validation
+    # -------------------------------------------------
+    # Final validation
+    # -------------------------------------------------
 
     if engine_used is None:
 
         if os.path.exists(audio_path):
-
             try:
                 os.remove(audio_path)
-
             except OSError:
                 pass
 
@@ -996,8 +1367,6 @@ def generate_tts():
             500
         )
 
-    # 9. Audio URL
-
     audio_url = (
         PUBLIC_BASE_URL
         + "/audio/"
@@ -1005,12 +1374,13 @@ def generate_tts():
     )
 
     app.logger.info(
-        "Graceway TTS generated via %s: %s",
+        "Graceway natural TTS generated. "
+        "Engine=%s Profile=%s Voice=%s Segments=%s",
         engine_used,
-        audio_file
+        profile,
+        voice,
+        len(segments)
     )
-
-    # 10. Compatible response
 
     return success({
 
@@ -1022,11 +1392,21 @@ def generate_tts():
 
         "engine": engine_used,
 
+        "profile": profile,
+
         "rate": rate,
 
         "pitch": pitch,
 
-        "volume": volume
+        "volume": volume,
+
+        "segments": len(segments),
+
+        "sentence_pause_ms": sentence_pause_ms,
+
+        "paragraph_pause_ms": paragraph_pause_ms,
+
+        "natural_pacing": pacing_enabled
 
     })
 
@@ -1044,14 +1424,12 @@ def render():
         return auth_error
 
     if not executable_available("ffmpeg"):
-
         return failure(
             "FFmpeg is not installed.",
             503
         )
 
     if not executable_available("ffprobe"):
-
         return failure(
             "FFprobe is not installed.",
             503
@@ -1059,12 +1437,9 @@ def render():
 
     cleanup_old_files()
 
-    data = request.get_json(
-        silent=True
-    )
+    data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
-
         return failure(
             "A valid JSON body is required."
         )
@@ -1082,24 +1457,18 @@ def render():
     ).strip()
 
     if not caption:
-
         return failure(
             "Video caption is required."
         )
 
     if not audio_url:
-
         return failure(
             "Narration audio URL is required."
         )
 
-    video_id = str(
-        uuid.uuid4()
-    )
+    video_id = str(uuid.uuid4())
 
-    output_file = (
-        video_id + ".mp4"
-    )
+    output_file = video_id + ".mp4"
 
     output_path = os.path.join(
         VIDEO_DIR,
@@ -1251,22 +1620,13 @@ def render():
                 )
 
             if not os.path.isfile(FONT):
-
                 raise RuntimeError(
                     "Font file not found: " + FONT
                 )
 
-            font_path = escape_filter_path(
-                FONT
-            )
-
-            title_path = escape_filter_path(
-                title_file
-            )
-
-            caption_path = escape_filter_path(
-                caption_file
-            )
+            font_path = escape_filter_path(FONT)
+            title_path = escape_filter_path(title_file)
+            caption_path = escape_filter_path(caption_file)
 
             # 5. Video filter
 
@@ -1309,15 +1669,12 @@ def render():
             # 6. FFmpeg command
 
             command = [
-
                 "ffmpeg",
                 "-hide_banner",
                 "-loglevel", "error",
                 "-y",
-
                 "-stream_loop", "-1",
                 "-i", background_file
-
             ]
 
             if has_logo:
@@ -1328,57 +1685,37 @@ def render():
                 ])
 
                 video_filter += (
-
                     "[1:v]"
                     "scale=90:-1[logo];"
-
                     "[bg][logo]"
                     "overlay=W-w-24:24:"
                     "shortest=1[out]"
-
                 )
 
                 audio_input_index = "2:a:0"
 
             else:
 
-                video_filter += (
-                    "[bg]null[out]"
-                )
+                video_filter += "[bg]null[out]"
 
                 audio_input_index = "1:a:0"
 
             command.extend([
-
                 "-i", audio_file,
-
                 "-filter_complex",
                 video_filter,
-
                 "-map", "[out]",
-
                 "-map", audio_input_index,
-
                 "-c:v", "libx264",
-
                 "-preset", "ultrafast",
-
                 "-crf", "27",
-
                 "-threads", "1",
-
                 "-c:a", "aac",
-
                 "-b:a", "128k",
-
                 "-pix_fmt", "yuv420p",
-
                 "-shortest",
-
                 "-movflags", "+faststart",
-
                 output_path
-
             ])
 
             # 7. Render
@@ -1395,7 +1732,6 @@ def render():
             )
 
             if result.returncode != 0:
-
                 raise RuntimeError(
                     "FFmpeg failed: "
                     + result.stderr[-5000:]
@@ -1405,7 +1741,6 @@ def render():
                 not os.path.isfile(output_path)
                 or os.path.getsize(output_path) < 1000
             ):
-
                 raise RuntimeError(
                     "Generated video is empty or invalid."
                 )
@@ -1427,18 +1762,17 @@ def render():
         )
 
         return success({
-
             "video_id": video_id,
-
             "video_url": video_url
-
         })
 
     except subprocess.TimeoutExpired:
 
         if os.path.exists(output_path):
-
-            os.remove(output_path)
+            try:
+                os.remove(output_path)
+            except OSError:
+                pass
 
         app.logger.exception(
             "Video rendering timed out."
@@ -1453,10 +1787,8 @@ def render():
     except Exception as error:
 
         if os.path.exists(output_path):
-
             try:
                 os.remove(output_path)
-
             except OSError:
                 pass
 
@@ -1465,8 +1797,7 @@ def render():
         )
 
         return failure(
-            "Video rendering failed: "
-            + str(error),
+            "Video rendering failed: " + str(error),
             500
         )
 
@@ -1485,7 +1816,6 @@ def serve_audio(filename):
         r"[a-f0-9-]{36}\.mp3",
         filename
     ):
-
         return failure(
             "Invalid audio filename.",
             400
@@ -1514,7 +1844,6 @@ def serve_video(filename):
         r"[a-f0-9-]{36}\.mp4",
         filename
     ):
-
         return failure(
             "Invalid video filename.",
             400
