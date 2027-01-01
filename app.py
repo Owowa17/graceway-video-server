@@ -1412,6 +1412,337 @@ def generate_tts():
 
 
 # =====================================================
+# LONG-FORM TTS - RELATIONSHIP SERIES
+# =====================================================
+
+def split_long_narration_requests(text, max_chars=2500):
+
+    paragraphs = [
+        p.strip()
+        for p in re.split(r"\n\s*\n+", text)
+        if p.strip()
+    ]
+
+    chunks = []
+
+    for paragraph in paragraphs:
+
+        sentences = [
+            s.strip()
+            for s in re.split(r"(?<=[.!?])\s+", paragraph)
+            if s.strip()
+        ]
+
+        current = ""
+
+        for sentence in sentences:
+
+            pieces = split_long_sentence(
+                sentence,
+                max_chars
+            )
+
+            for piece in pieces:
+
+                candidate = (
+                    current + " " + piece
+                ).strip()
+
+                if len(candidate) <= max_chars:
+                    current = candidate
+
+                else:
+
+                    if current:
+                        chunks.append({
+                            "text": current,
+                            "pause_type": "sentence"
+                        })
+
+                    current = piece
+
+        if current:
+            chunks.append({
+                "text": current,
+                "pause_type": "paragraph"
+            })
+
+    if chunks:
+        chunks[-1]["pause_type"] = "none"
+
+    return chunks
+
+
+@app.route("/tts/long", methods=["POST"])
+def generate_long_tts():
+
+    auth_error = require_api_token()
+
+    if auth_error:
+        return auth_error
+
+    if edge_tts is None and gtts_module is None:
+        return failure(
+            "No TTS engine is installed.",
+            503
+        )
+
+    if not executable_available("ffmpeg"):
+        return failure(
+            "FFmpeg is required for long-form audio.",
+            503
+        )
+
+    if not executable_available("ffprobe"):
+        return failure(
+            "FFprobe is required for long-form audio.",
+            503
+        )
+
+    cleanup_old_files()
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return failure(
+            "A valid JSON body is required."
+        )
+
+    narration = str(
+        data.get("text") or ""
+    ).strip()
+
+    voice = str(
+        data.get("voice") or TTS_DEFAULT_VOICE
+    ).strip()
+
+    profile = str(
+        data.get("profile") or "devotional"
+    ).strip().lower()
+
+    if not narration:
+        return failure(
+            "Narration text is required."
+        )
+
+    if len(narration) > 30000:
+        return failure(
+            "Long-form narration exceeds 30000 characters."
+        )
+
+    if profile not in TTS_PROFILES:
+        return failure(
+            "Invalid narration profile. Available profiles: "
+            + ", ".join(TTS_PROFILES.keys())
+        )
+
+    if (
+        len(voice) > 100
+        or not re.fullmatch(r"[A-Za-z0-9_-]+", voice)
+    ):
+        return failure("Invalid voice name.")
+
+    chunks = split_long_narration_requests(
+        narration
+    )
+
+    if not chunks:
+        return failure(
+            "No narration sections were found."
+        )
+
+    if len(chunks) > 20:
+        return failure(
+            "Narration contains too many sections."
+        )
+
+    profile_settings = TTS_PROFILES[profile]
+
+    try:
+
+        sentence_pause_ms = int(
+            data.get(
+                "sentence_pause_ms",
+                profile_settings["sentence_pause_ms"]
+            )
+        )
+
+        paragraph_pause_ms = int(
+            data.get(
+                "paragraph_pause_ms",
+                profile_settings["paragraph_pause_ms"]
+            )
+        )
+
+    except (TypeError, ValueError):
+
+        return failure(
+            "Pause values must be whole numbers."
+        )
+
+    if not 100 <= sentence_pause_ms <= 1500:
+        return failure(
+            "Invalid sentence pause."
+        )
+
+    if not 100 <= paragraph_pause_ms <= 2500:
+        return failure(
+            "Invalid paragraph pause."
+        )
+
+    generated_files = []
+    output_path = None
+
+    try:
+
+        # Generate each section through the existing
+        # /tts endpoint. The existing TTS engine remains
+        # unchanged.
+
+        with app.test_client() as client:
+
+            for index, chunk in enumerate(chunks):
+
+                response = client.post(
+                    "/tts",
+                    json={
+                        "text": chunk["text"],
+                        "voice": voice,
+                        "profile": profile
+                    },
+                    headers={
+                        "X-App-Token": API_TOKEN
+                    }
+                )
+
+                result = response.get_json(
+                    silent=True
+                )
+
+                if (
+                    response.status_code != 200
+                    or not isinstance(result, dict)
+                    or result.get("status") != "success"
+                ):
+
+                    message = (
+                        result.get(
+                            "message",
+                            "Unknown TTS error"
+                        )
+                        if isinstance(result, dict)
+                        else "Invalid TTS response"
+                    )
+
+                    raise RuntimeError(
+                        "Section "
+                        + str(index + 1)
+                        + " failed: "
+                        + message
+                    )
+
+                local_file = resolve_local_audio_url(
+                    result.get("audio_url", "")
+                )
+
+                if not local_file:
+                    raise RuntimeError(
+                        "Could not locate generated audio "
+                        "for section "
+                        + str(index + 1)
+                    )
+
+                generated_files.append(local_file)
+
+        # Create the final combined MP3.
+
+        output_filename = (
+            str(uuid.uuid4()) + ".mp3"
+        )
+
+        output_path = os.path.join(
+            VIDEO_DIR,
+            output_filename
+        )
+
+        stitch_audio_segments(
+            generated_files,
+            chunks,
+            output_path,
+            sentence_pause_ms,
+            paragraph_pause_ms
+        )
+
+        validate_media_file(
+            output_path,
+            "NARRATION AUDIO"
+        )
+
+        audio_url = (
+            PUBLIC_BASE_URL
+            + "/audio/"
+            + output_filename
+        )
+
+        app.logger.info(
+            "Long-form TTS completed. "
+            "Characters=%s Sections=%s Profile=%s",
+            len(narration),
+            len(chunks),
+            profile
+        )
+
+        return success({
+            "audio_url": audio_url,
+            "audio_file": output_filename,
+            "voice": voice,
+            "profile": profile,
+            "characters": len(narration),
+            "sections": len(chunks),
+            "natural_pacing": True
+        })
+
+    except Exception as error:
+
+        app.logger.exception(
+            "Long-form TTS generation failed."
+        )
+
+        if (
+            output_path
+            and os.path.isfile(output_path)
+        ):
+            try:
+                os.remove(output_path)
+            except OSError:
+                pass
+
+        return failure(
+            "Long-form audio generation failed: "
+            + str(error),
+            500
+        )
+
+    finally:
+
+        # Remove temporary section files.
+        # Keep the final combined MP3.
+
+        for temporary_file in generated_files:
+
+            if os.path.isfile(temporary_file):
+
+                try:
+                    os.remove(temporary_file)
+                except OSError:
+                    pass
+
+
+# =====================================================
+# END LONG-FORM TTS
+# =====================================================
+
+# =====================================================
 # VIDEO RENDER ENGINE
 # =====================================================
 
